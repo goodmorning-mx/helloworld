@@ -84,6 +84,7 @@
 .tracker-extreme-min { fill: #ff1744; stroke: #fff0f3; }
 .tracker-extreme-real-min { fill: #ff9800; stroke: #fff5df; }
 .secondary-return-marker { fill: #22d3ee; stroke: #e8fcff; stroke-width: 2.5; filter: drop-shadow(0 0 5px #22d3ee); }
+.secondary-return-comparator-marker { fill: #ffd740; stroke: #fff6bf; stroke-width: 2; filter: drop-shadow(0 0 4px #ffd740); }
 .tracker-operation-tooltip rect { fill: #080d14; stroke: #f5b84b; stroke-width: 1; }
 .tracker-operation-tooltip text { fill: #e8edf5; font: 10px 'DM Mono', monospace; }
 .tracker-operation-summary-tooltip rect { fill: #080d14; stroke: #f5b84b; stroke-width: 1; }
