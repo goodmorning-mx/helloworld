@@ -4255,9 +4255,10 @@ function Workspace() {
         // restrict markers to the interval in which that operation existed.
         if (bar.time < operation.start.time || bar.time > operation.end.time) continue;
         const oppositeSsl = ssl.regimeAge[index] > 0 && (operation.side === 'long' ? !ssl.bullish[index] : ssl.bullish[index]);
-        // Compare against the highest/lowest candle body among the prior N
-        // closed candles. The current candle is deliberately excluded.
-        const returned = operation.side === 'short' ? bar.close > priorBodyMax : bar.close < priorBodyMin;
+        // During adverse SSL, LONG marks an upward return through the prior
+        // body maximum; SHORT mirrors it with a downward return below the prior
+        // body minimum. The current candle is deliberately excluded.
+        const returned = operation.side === 'long' ? bar.close > priorBodyMax : bar.close < priorBodyMin;
         if (oppositeSsl && returned) points.push({ time: bar.time, price: bar.close, side: operation.side });
         break;
       }
