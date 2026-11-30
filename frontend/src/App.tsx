@@ -3170,7 +3170,10 @@ function Workspace() {
         if (index < visibleFrom || index >= visibleTo) return [];
         const point = toPoint(marker.price, index);
         if (!point) return [];
-        const comparisonPoint = toPoint(marker.comparisonPrice, index);
+        // The comparator belongs to the prior candle whose body supplied the
+        // max/min threshold, not to the current candle where the crossing fires.
+        const comparisonIndex = bars.findIndex(bar => Number(bar.time) === marker.comparisonTime);
+        const comparisonPoint = comparisonIndex >= 0 ? toPoint(marker.comparisonPrice, comparisonIndex) : null;
         return [<g key={`secondary-return-${marker.time}`}>
           {comparisonPoint && <circle cx={comparisonPoint.x} cy={comparisonPoint.y} r="5.5" className="secondary-return-comparator-marker" pointerEvents="all" onPointerEnter={() => setIndicatorHover({ canvas, x: comparisonPoint.x, y: comparisonPoint.y, label: `COMPARADOR · ${marker.side.toUpperCase()} · N ${secondaryTrackerEffectivePeriod} · ${formatPaperPrice(marker.comparisonPrice)}` })} onPointerLeave={() => setIndicatorHover(null)}><title>Secondary Returns · Comparador N {secondaryTrackerEffectivePeriod}: {formatPaperPrice(marker.comparisonPrice)}</title></circle>}
           <circle cx={point.x} cy={point.y} r="9" className="secondary-return-marker" pointerEvents="all" onPointerEnter={() => setIndicatorHover({ canvas, x: point.x, y: point.y, label: `SECONDARY RETURNS · ${marker.side.toUpperCase()} · N ${secondaryTrackerEffectivePeriod}` })} onPointerLeave={() => setIndicatorHover(null)}><title>Secondary Returns · {marker.side.toUpperCase()} · N ${secondaryTrackerEffectivePeriod} · Cierre {formatPaperPrice(marker.price)} · Comparador ${formatPaperPrice(marker.comparisonPrice)}</title></circle>
@@ -4242,17 +4245,25 @@ function Workspace() {
   }, [showManualTracker, manualTrackerBars, manualTrackerLevels, manualTrackerEffectivePeriod, manualTrackerPeriodDraft, manualTrackerTargetPercent, manualTrackerStopPercent, manualTrackerLeverage, paperAssistRevision, symbol, broker]);
   const manualTrackerOperations = manualTrackerComputation.operations;
   const secondaryReturnPoints = useMemo(() => {
-    if (!showManualTracker || !manualTrackerBars.length) return [] as Array<{ time: number; price: number; comparisonPrice: number; side: 'long' | 'short' }>;
+    if (!showManualTracker || !manualTrackerBars.length) return [] as Array<{ time: number; price: number; comparisonTime: number; comparisonPrice: number; side: 'long' | 'short' }>;
     const ssl = calculateSslChannel(manualTrackerBars, sslPeriod);
-    const points: Array<{ time: number; price: number; comparisonPrice: number; side: 'long' | 'short' }> = [];
+    const points: Array<{ time: number; price: number; comparisonTime: number; comparisonPrice: number; side: 'long' | 'short' }> = [];
     for (let index = secondaryTrackerEffectivePeriod; index < manualTrackerBars.length; index += 1) {
       const bar = manualTrackerBars[index];
       let priorBodyMax = Number.NEGATIVE_INFINITY;
       let priorBodyMin = Number.POSITIVE_INFINITY;
+      let priorBodyMaxTime = 0;
+      let priorBodyMinTime = 0;
       for (let previous = index - secondaryTrackerEffectivePeriod; previous < index; previous += 1) {
         const previousBar = manualTrackerBars[previous];
-        priorBodyMax = Math.max(priorBodyMax, previousBar.open, previousBar.close);
-        priorBodyMin = Math.min(priorBodyMin, previousBar.open, previousBar.close);
+        if (previousBar.open >= priorBodyMax || previousBar.close >= priorBodyMax) {
+          priorBodyMax = Math.max(previousBar.open, previousBar.close);
+          priorBodyMaxTime = previousBar.time;
+        }
+        if (previousBar.open <= priorBodyMin || previousBar.close <= priorBodyMin) {
+          priorBodyMin = Math.min(previousBar.open, previousBar.close);
+          priorBodyMinTime = previousBar.time;
+        }
       }
       for (const operation of manualTrackerOperations) {
         // Manual Tracker times are shifted one minute to show close fills;
@@ -4263,7 +4274,13 @@ function Workspace() {
         // body maximum; SHORT mirrors it with a downward return below the prior
         // body minimum. The current candle is deliberately excluded.
         const returned = operation.side === 'long' ? bar.close > priorBodyMax : bar.close < priorBodyMin;
-        if (oppositeSsl && returned) points.push({ time: bar.time, price: bar.close, comparisonPrice: operation.side === 'long' ? priorBodyMax : priorBodyMin, side: operation.side });
+        if (oppositeSsl && returned) points.push({
+          time: bar.time,
+          price: bar.close,
+          comparisonTime: operation.side === 'long' ? priorBodyMaxTime : priorBodyMinTime,
+          comparisonPrice: operation.side === 'long' ? priorBodyMax : priorBodyMin,
+          side: operation.side,
+        });
         break;
       }
     }
