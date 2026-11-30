@@ -1355,6 +1355,7 @@ function Workspace() {
   });
   const [showSevenAmMarkers, setShowSevenAmMarkers] = useState(() => localStorage.getItem('helloworld-indicator-seven-am') !== 'false');
   const [showRsi, setShowRsi] = useState(() => localStorage.getItem('helloworld-indicator-rsi') === 'true');
+  const [showTrackerExtremePoints, setShowTrackerExtremePoints] = useState(() => localStorage.getItem('helloworld-tracker-extreme-points') !== 'false');
   const [showSslPreference, setShowSslPreference] = useState(() => localStorage.getItem('helloworld-indicator-ssl') === 'true');
   // Keep one active Tracker mode so the production and manual strategies can
   // never render or draw their levels at the same time.
@@ -1374,6 +1375,12 @@ function Workspace() {
   };
   const [manualTrackerPeriod, setManualTrackerPeriod] = useState(() => Math.max(4, Math.min(20, Number(localStorage.getItem('helloworld-manual-tracker-period') ?? localStorage.getItem('helloworld-tracker-period') ?? 5) || 5)));
   const [manualTrackerPeriodDraft, setManualTrackerPeriodDraft] = useState(() => localStorage.getItem('helloworld-manual-tracker-period') ?? localStorage.getItem('helloworld-tracker-period') ?? '5');
+  const [secondaryTrackerPeriod, setSecondaryTrackerPeriod] = useState(() => Math.max(1, Math.min(100, Number(localStorage.getItem('helloworld-secondary-tracker-period') ?? 5) || 5)));
+  const [secondaryTrackerPeriodDraft, setSecondaryTrackerPeriodDraft] = useState(() => localStorage.getItem('helloworld-secondary-tracker-period') ?? '5');
+  const secondaryTrackerParsedPeriod = Number(secondaryTrackerPeriodDraft);
+  const secondaryTrackerEffectivePeriod = Number.isFinite(secondaryTrackerParsedPeriod)
+    ? Math.max(1, Math.min(100, Math.round(secondaryTrackerParsedPeriod)))
+    : secondaryTrackerPeriod;
   const [manualTrackerTargetPercent, setManualTrackerTargetPercent] = useState(() => {
     const saved = Number(localStorage.getItem('helloworld-manual-tracker-tp-percent') ?? DEFAULT_MANUAL_TRACKER_TARGET_PERCENT);
     return Number.isFinite(saved) ? Math.max(.05, Math.min(20, saved)) : DEFAULT_MANUAL_TRACKER_TARGET_PERCENT;
@@ -1638,6 +1645,7 @@ function Workspace() {
   useEffect(() => { localStorage.setItem('helloworld-indicator-sessions', String(showSessions)); }, [showSessions]);
   useEffect(() => { localStorage.setItem('helloworld-indicator-seven-am', String(showSevenAmMarkers)); }, [showSevenAmMarkers]);
   useEffect(() => { localStorage.setItem('helloworld-indicator-rsi', String(showRsi)); }, [showRsi]);
+  useEffect(() => { localStorage.setItem('helloworld-tracker-extreme-points', String(showTrackerExtremePoints)); }, [showTrackerExtremePoints]);
   useEffect(() => { localStorage.setItem('helloworld-indicator-ssl', String(showSslPreference)); }, [showSslPreference]);
   useEffect(() => {
     localStorage.setItem('helloworld-indicator-tracker', String(showTracker));
@@ -3090,7 +3098,7 @@ function Workspace() {
     const bars = rawBars;
     const width = canvas === 'entry' ? stageSize.width : overviewSize.width;
     const height = canvas === 'entry' ? stageSize.height : overviewSize.height;
-    if (!chart || !candles || !bars.length || (!showRsi && !showSsl && !showTracker && !showWickExtensions && !showSevenAmMarkers)) return null;
+    if (!chart || !candles || !bars.length || (!showRsi && !showSsl && !showTracker && !showManualTracker && !showWickExtensions && !showSevenAmMarkers)) return null;
     const visibleRange = chart.timeScale().getVisibleLogicalRange();
     const visibleFrom = visibleRange ? Math.max(0, Math.floor(visibleRange.from) - 2) : 0;
     const visibleTo = visibleRange ? Math.min(bars.length, Math.ceil(visibleRange.to) + 3) : bars.length;
@@ -3155,6 +3163,15 @@ function Workspace() {
         <polygon points={`${point.x},${arrowY + 7} ${point.x - 5},${arrowY - 2} ${point.x + 5},${arrowY - 2}`} />
       </g>;
     })() : null;
+    const secondaryMarkers = canvas === 'entry' && showManualTracker
+      ? secondaryReturnPoints.flatMap((marker) => {
+        const index = bars.findIndex(bar => Number(bar.time) === marker.time);
+        if (index < visibleFrom || index >= visibleTo) return [];
+        const point = toPoint(marker.price, index);
+        if (!point) return [];
+        return [<circle key={`secondary-return-${marker.time}`} cx={point.x} cy={point.y} r="9" className="secondary-return-marker" pointerEvents="all" onPointerEnter={() => setIndicatorHover({ canvas, x: point.x, y: point.y, label: `SECONDARY RETURNS · ${marker.side.toUpperCase()} · N ${secondaryTrackerEffectivePeriod}` })} onPointerLeave={() => setIndicatorHover(null)}><title>Secondary Returns · {marker.side.toUpperCase()} · N {secondaryTrackerEffectivePeriod} · Cierre {formatPaperPrice(marker.price)}</title></circle>];
+      })
+      : [];
     return <g className={`price-indicators price-indicators-${canvas}`}>
       {showSevenAmMarkers && <g className="seven-am-marker-layer">{bars.slice(visibleFrom, visibleTo).map((bar, offset) => {
         const index = visibleFrom + offset;
@@ -3165,6 +3182,7 @@ function Workspace() {
       {showSsl && <><path d={path(ssl.up)} className="ssl-channel ssl-channel-up" /><path d={path(ssl.down)} className="ssl-channel ssl-channel-down" /></>}
       {showRsi && <g className="rsi-markers">{rsiMarkers}</g>}
       {showTracker && <g className="tracker-signal-layer">{trackerStartMarker}</g>}
+      {showManualTracker && <g className="secondary-returns-layer">{secondaryMarkers}</g>}
       {showWickExtensions && <g className="wick-extension-layer">{wickMarkers}</g>}
       {indicatorHover?.canvas === canvas && <g className="indicator-hover-label" pointerEvents="none"><rect x={Math.max(4, Math.min(width - 160, indicatorHover.x + 10))} y={Math.max(8, Math.min(height - 32, indicatorHover.y - 28))} width="150" height="24" rx="4" /><text x={Math.max(14, Math.min(width - 150, indicatorHover.x + 20))} y={Math.max(24, Math.min(height - 16, indicatorHover.y - 12))}>{indicatorHover.label}</text></g>}
     </g>;
@@ -4008,7 +4026,7 @@ function Workspace() {
     const formatLeveragedPercent = (normalPercent: number) => `${formatSignedPercent(normalPercent)} → ${trackerLeverage.toFixed(1)}x → ${formatSignedPercent(normalPercent * trackerLeverage)} ROE`;
     const formatRoePercent = (roePercent: number) => formatLeveragedPercent(roePercent / trackerLeverage);
     const formatLeveragedUsd = (leveragedUsd: number) => `${leveragedUsd / trackerLeverage >= 0 ? '+' : ''}${(leveragedUsd / trackerLeverage).toFixed(4)} → ${trackerLeverage.toFixed(1)}x → ${leveragedUsd >= 0 ? '+' : ''}${leveragedUsd.toFixed(4)} USDT`;
-    const trackerExtremeMarkers = drawing.backtest && canvas === 'entry'
+    const trackerExtremeMarkers = showTrackerExtremePoints && drawing.backtest && canvas === 'entry'
       ? ([
         ['MAXROE', drawing.maxRoe, 'tracker-extreme-max'],
         ['REALMAXROE', drawing.realMaxRoe, 'tracker-extreme-real-max'],
@@ -4217,6 +4235,25 @@ function Workspace() {
     return { operations, elapsedMs: performance.now() - startedAt };
   }, [showManualTracker, manualTrackerBars, manualTrackerLevels, manualTrackerEffectivePeriod, manualTrackerPeriodDraft, manualTrackerTargetPercent, manualTrackerStopPercent, manualTrackerLeverage, paperAssistRevision, symbol, broker]);
   const manualTrackerOperations = manualTrackerComputation.operations;
+  const secondaryReturnPoints = useMemo(() => {
+    if (!showManualTracker || !manualTrackerBars.length) return [] as Array<{ time: number; price: number; side: 'long' | 'short' }>;
+    const ssl = calculateSslChannel(manualTrackerBars, sslPeriod);
+    const points: Array<{ time: number; price: number; side: 'long' | 'short' }> = [];
+    for (let index = secondaryTrackerEffectivePeriod; index < manualTrackerBars.length; index += 1) {
+      const bar = manualTrackerBars[index];
+      const priorClose = manualTrackerBars[index - secondaryTrackerEffectivePeriod].close;
+      for (const operation of manualTrackerOperations) {
+        // Manual Tracker times are shifted one minute to show close fills;
+        // restrict markers to the interval in which that operation existed.
+        if (bar.time < operation.start.time || bar.time > operation.end.time) continue;
+        const oppositeSsl = ssl.regimeAge[index] > 0 && (operation.side === 'long' ? !ssl.bullish[index] : ssl.bullish[index]);
+        const returned = operation.side === 'long' ? bar.close > priorClose : bar.close < priorClose;
+        if (oppositeSsl && returned) points.push({ time: bar.time, price: bar.close, side: operation.side });
+        break;
+      }
+    }
+    return points;
+  }, [showManualTracker, manualTrackerBars, manualTrackerOperations, secondaryTrackerEffectivePeriod, sslPeriod]);
   const latestActiveTrackerBar = candleBarsRef.current[candleBarsRef.current.length - 1];
   const activeTrackerMark = broker === 'binance'
     ? binanceLivePriceRef.current?.symbol === symbol && Date.now() - binanceLivePriceRef.current.receivedAt <= 5_000 ? binanceLivePriceRef.current : null
@@ -4778,6 +4815,8 @@ function Workspace() {
       <article className="manual-control-tile manual-control-sl"><small>SL FIJO · %</small><div className="manual-target-control manual-stop-control"><button type="button" aria-label="Bajar SL en 0.05 puntos porcentuales" title="Bajar SL 0.05%" disabled={manualTrackerStopPercent <= .05} onClick={() => stepManualTrackerStop(-1)}>−</button><input className="manual-stop-input" type="number" aria-label="SL fijo del Tracker Manual en porcentaje" title="Escribe el SL fijo (0.05% a 20%)" min="0.05" max="20" step="0.01" value={manualTrackerStopDraft} onChange={event => setManualTrackerStopDraft(event.target.value)} onBlur={commitManualTrackerStop} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /><span className="manual-stop-percent">%</span><button type="button" aria-label="Subir SL en 0.05 puntos porcentuales" title="Subir SL 0.05%" disabled={manualTrackerStopPercent >= 20} onClick={() => stepManualTrackerStop(1)}>+</button></div></article>
       <article className="manual-control-tile manual-control-leverage"><small>LEVERAGE PREVIEW</small><strong>{manualTrackerLeverage.toFixed(1)}x</strong><em>Margen usado: 100% del balance</em></article>
       <article className="manual-control-tile manual-control-period"><small>N VELAS</small><input className="manual-period-indicator" aria-label="N de velas del Tracker Manual" title="N de velas del Tracker Manual · editable" type="number" min="4" max="20" step="1" value={manualTrackerPeriodDraft} onChange={event => setManualTrackerPeriodDraft(event.target.value)} onBlur={() => { setManualTrackerPeriod(manualTrackerEffectivePeriod); setManualTrackerPeriodDraft(String(manualTrackerEffectivePeriod)); localStorage.setItem('helloworld-manual-tracker-period', String(manualTrackerEffectivePeriod)); }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></article>
+      <article className="manual-control-tile manual-control-secondary-period"><small>SECONDARY RETURNS · N</small><input className="manual-period-indicator" aria-label="N de velas de Secondary Returns" title="Compara el cierre actual con el cierre de N velas atrás; recalcula los markers inmediatamente" type="number" min="1" max="100" step="1" value={secondaryTrackerPeriodDraft} onChange={event => setSecondaryTrackerPeriodDraft(event.target.value)} onBlur={() => { setSecondaryTrackerPeriod(secondaryTrackerEffectivePeriod); setSecondaryTrackerPeriodDraft(String(secondaryTrackerEffectivePeriod)); localStorage.setItem('helloworld-secondary-tracker-period', String(secondaryTrackerEffectivePeriod)); }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></article>
+      <article className="manual-control-tile manual-control-extreme-points"><small>PUNTOS MAX/MIN ROE</small><button type="button" className={`manual-extreme-points-toggle ${showTrackerExtremePoints ? 'is-visible' : ''}`} aria-pressed={showTrackerExtremePoints} onClick={() => setShowTrackerExtremePoints(value => !value)}>{showTrackerExtremePoints ? '● VISIBLES' : '○ OCULTOS'}</button></article>
       <article className="manual-control-tile manual-control-ssl-period"><small>SSL PERIOD</small><input className="manual-period-indicator" aria-label="Periodo SSL" title="Periodo del indicador SSL · editable" type="number" min="1" max="100" step="1" value={sslPeriod} onChange={event => { const next = Math.max(1, Math.min(100, Math.round(Number(event.target.value) || 1))); setSslPeriod(next); localStorage.setItem('helloworld-ssl-period', String(next)); }} /></article>
       <article className={`manual-control-tile manual-control-scanner-sum ${manualScannerChipProfit.value > 0 ? 'profit-positive' : manualScannerChipProfit.value < 0 ? 'profit-negative' : ''}`} title={`Suma de resultados del Tracker Manual en ${manualScannerChipProfit.count} símbolos; se recalcula con TP, SL y N actuales`}><small>SUMA TRACKER MANUAL · TODOS</small><strong>{manualScannerChipProfit.count ? `${manualScannerChipProfit.value >= 0 ? '+' : ''}${manualScannerChipProfit.value.toFixed(2)} USDT` : '—'}</strong><em>{manualScannerChipProfit.count}/{activeMarketSymbols.length} símbolos calculados</em></article>
     </div>
