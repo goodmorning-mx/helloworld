@@ -3009,6 +3009,7 @@ function Workspace() {
   function handleAt(point: { x: number; y: number }, canvas: ChartCanvas = 'entry') {
     for (let index = drawings.length - 1; index >= 0; index -= 1) {
       if (drawings[index].paper && drawings[index].closed) continue;
+      if (drawings[index].backtest && !showTrackerExtremePoints) continue;
       if ((canvas === 'context' && drawings[index].chart !== 'context') || (canvas === 'entry' && drawings[index].chart === 'context')) continue;
       const candidates = drawingHandles(drawings[index], index, canvas).filter(candidate => !drawings[index].paper || candidate.endpoint === 'target' || candidate.endpoint === 'stop');
       const handle = candidates.find(candidate => Math.hypot(candidate.x - point.x, candidate.y - point.y) <= 12);
@@ -3949,6 +3950,7 @@ function Workspace() {
     if (!start || !end) return null;
     const handles = drawingHandles(drawing, typeof index === 'number' ? index : -1, canvas);
     let handleNodes = handles.filter(handle => !drawing.paper || (!drawing.engineOwned && (handle.endpoint === 'target' || (handle.endpoint === 'stop' && !drawing.real)))).map((handle, handleIndex) => <circle key={handleIndex} cx={handle.x} cy={handle.y} r="7" className={`drawing-handle ${handle.role === 'stop' ? 'handle-stop' : handle.role === 'target' ? 'handle-target' : drawing.type === 'ruler' ? 'handle-ruler' : ''}`} />);
+    if (drawing.backtest && !showTrackerExtremePoints) handleNodes = [];
     const pricePercent = ((drawing.end.price - drawing.start.price) / drawing.start.price) * 100;
     const selectedClass = typeof index === 'number' && (selectedDrawing === index || selectedDrawings.includes(index)) ? 'drawing-selected' : undefined;
     if (drawing.type === 'line') return <g key={index} className={selectedClass}><line x1={start.x} y1={start.y} x2={end.x} y2={end.y} className="drawing-line" /><text x={(start.x + end.x) / 2} y={(start.y + end.y) / 2 - 8} className="drawing-label">{pricePercent >= 0 ? '+' : ''}{pricePercent.toFixed(2)}%</text>{handleNodes}</g>;
