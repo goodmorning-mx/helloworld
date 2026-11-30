@@ -83,6 +83,7 @@
 .tracker-extreme-real-max { fill: #22d3ee; stroke: #e8fcff; }
 .tracker-extreme-min { fill: #ff1744; stroke: #fff0f3; }
 .tracker-extreme-real-min { fill: #ff9800; stroke: #fff5df; }
+.secondary-return-marker { fill: #22d3ee; stroke: #e8fcff; stroke-width: 2.5; filter: drop-shadow(0 0 5px #22d3ee); }
 .tracker-operation-tooltip rect { fill: #080d14; stroke: #f5b84b; stroke-width: 1; }
 .tracker-operation-tooltip text { fill: #e8edf5; font: 10px 'DM Mono', monospace; }
 .tracker-operation-summary-tooltip rect { fill: #080d14; stroke: #f5b84b; stroke-width: 1; }
@@ -453,6 +454,10 @@
 .manual-control-leverage > strong { color: #67dcf4; }
 .manual-control-period { border-color: #725aa7; background: #161220; }
 .manual-control-ssl-period { border-color: #39708c; background: #101c27; }
+.manual-control-secondary-period { border-color: #0e7490; background: #08202a; }
+.manual-control-extreme-points { border-color: #536779; background: #101923; }
+.manual-extreme-points-toggle { min-height: 25px; padding: .15rem .35rem; border: 1px solid #536779; border-radius: 5px; background: #18232e; color: #9aabc0; font: 800 .56rem 'DM Mono', monospace; cursor: pointer; }
+.manual-extreme-points-toggle.is-visible { border-color: #22d3ee; background: #10252c; color: #67e8f9; }
 .manual-control-period > .manual-period-indicator { width: 3.2rem; }
 .manual-control-scanner-sum { border-color: #80601f; background: #1b170f; }
 .manual-control-scanner-sum > strong { color: #f5c45e; }
