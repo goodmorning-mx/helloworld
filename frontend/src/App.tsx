@@ -3170,7 +3170,11 @@ function Workspace() {
         if (index < visibleFrom || index >= visibleTo) return [];
         const point = toPoint(marker.price, index);
         if (!point) return [];
-        return [<circle key={`secondary-return-${marker.time}`} cx={point.x} cy={point.y} r="9" className="secondary-return-marker" pointerEvents="all" onPointerEnter={() => setIndicatorHover({ canvas, x: point.x, y: point.y, label: `SECONDARY RETURNS · ${marker.side.toUpperCase()} · N ${secondaryTrackerEffectivePeriod}` })} onPointerLeave={() => setIndicatorHover(null)}><title>Secondary Returns · {marker.side.toUpperCase()} · N {secondaryTrackerEffectivePeriod} · Cierre {formatPaperPrice(marker.price)}</title></circle>];
+        const comparisonPoint = toPoint(marker.comparisonPrice, index);
+        return [<g key={`secondary-return-${marker.time}`}>
+          {comparisonPoint && <circle cx={comparisonPoint.x} cy={comparisonPoint.y} r="5.5" className="secondary-return-comparator-marker" pointerEvents="all" onPointerEnter={() => setIndicatorHover({ canvas, x: comparisonPoint.x, y: comparisonPoint.y, label: `COMPARADOR · ${marker.side.toUpperCase()} · N ${secondaryTrackerEffectivePeriod} · ${formatPaperPrice(marker.comparisonPrice)}` })} onPointerLeave={() => setIndicatorHover(null)}><title>Secondary Returns · Comparador N {secondaryTrackerEffectivePeriod}: {formatPaperPrice(marker.comparisonPrice)}</title></circle>}
+          <circle cx={point.x} cy={point.y} r="9" className="secondary-return-marker" pointerEvents="all" onPointerEnter={() => setIndicatorHover({ canvas, x: point.x, y: point.y, label: `SECONDARY RETURNS · ${marker.side.toUpperCase()} · N ${secondaryTrackerEffectivePeriod}` })} onPointerLeave={() => setIndicatorHover(null)}><title>Secondary Returns · {marker.side.toUpperCase()} · N ${secondaryTrackerEffectivePeriod} · Cierre {formatPaperPrice(marker.price)} · Comparador ${formatPaperPrice(marker.comparisonPrice)}</title></circle>
+        </g>];
       })
       : [];
     return <g className={`price-indicators price-indicators-${canvas}`}>
@@ -4238,9 +4242,9 @@ function Workspace() {
   }, [showManualTracker, manualTrackerBars, manualTrackerLevels, manualTrackerEffectivePeriod, manualTrackerPeriodDraft, manualTrackerTargetPercent, manualTrackerStopPercent, manualTrackerLeverage, paperAssistRevision, symbol, broker]);
   const manualTrackerOperations = manualTrackerComputation.operations;
   const secondaryReturnPoints = useMemo(() => {
-    if (!showManualTracker || !manualTrackerBars.length) return [] as Array<{ time: number; price: number; side: 'long' | 'short' }>;
+    if (!showManualTracker || !manualTrackerBars.length) return [] as Array<{ time: number; price: number; comparisonPrice: number; side: 'long' | 'short' }>;
     const ssl = calculateSslChannel(manualTrackerBars, sslPeriod);
-    const points: Array<{ time: number; price: number; side: 'long' | 'short' }> = [];
+    const points: Array<{ time: number; price: number; comparisonPrice: number; side: 'long' | 'short' }> = [];
     for (let index = secondaryTrackerEffectivePeriod; index < manualTrackerBars.length; index += 1) {
       const bar = manualTrackerBars[index];
       let priorBodyMax = Number.NEGATIVE_INFINITY;
@@ -4259,7 +4263,7 @@ function Workspace() {
         // body maximum; SHORT mirrors it with a downward return below the prior
         // body minimum. The current candle is deliberately excluded.
         const returned = operation.side === 'long' ? bar.close > priorBodyMax : bar.close < priorBodyMin;
-        if (oppositeSsl && returned) points.push({ time: bar.time, price: bar.close, side: operation.side });
+        if (oppositeSsl && returned) points.push({ time: bar.time, price: bar.close, comparisonPrice: operation.side === 'long' ? priorBodyMax : priorBodyMin, side: operation.side });
         break;
       }
     }
