@@ -498,10 +498,12 @@
 .manual-forward-cut-label { fill: #91f4fc; font: 800 9px 'DM Mono', monospace; letter-spacing: .04em; }
 .manual-forward-balance-label-bg { fill: #062b32; stroke: #27e5f4; stroke-width: 1.2; }
 .manual-forward-balance-label { fill: #a2f8ff; font: 900 9px 'DM Mono', monospace; letter-spacing: .035em; }
+.forward-calibration-position .position-entry { stroke: #b58cff; stroke-width: 2; stroke-dasharray: 3 3; }
+.forward-calibration-position .paper-current-price { stroke: #b58cff; stroke-width: 2.2; }
 .forward-study-position .position-entry { stroke: #27e5f4; stroke-width: 2; stroke-dasharray: 5 3; }
 .forward-study-position .paper-current-price { stroke: #27e5f4; stroke-width: 2.2; }
 .forward-study-position .tracker-limited-stop-line { stroke: #27e5f4; }
-.manual-forward-cut-metrics b.forward-balance-reset { color: #83f5ff; }
+.manual-forward-cut-metrics b.forward-equity-carry { color: #83f5ff; }
 .manual-forward-heading { display: grid; gap: .18rem; color: #8cecf5; font: 800 .58rem 'DM Mono', monospace; letter-spacing: .06em; }
 .manual-forward-heading small, .manual-forward-note { color: #91a9b3; font: 500 .49rem 'DM Mono', monospace; letter-spacing: 0; line-height: 1.4; }
 .manual-forward-summary { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: .3rem; }
