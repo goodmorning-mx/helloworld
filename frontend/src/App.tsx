@@ -2068,7 +2068,7 @@ function Workspace() {
       return Object.fromEntries(Object.entries(stored).filter(([, value]) => typeof value === 'number' && Number.isFinite(value))) as Record<string, number>;
     } catch { return {}; }
   });
-  const [manualForwardCutDrag, setManualForwardCutDrag] = useState<{ symbol: string; time: number } | null>(null);
+  const [manualForwardCutDrag, setManualForwardCutDrag] = useState<{ symbol: string; time: number; handle: 'start' | 'finish' } | null>(null);
   const manualForwardCutDraggingRef = useRef(false);
   const manualForwardCutLastUiUpdateRef = useRef(0);
   const manualForwardFitRef = useRef<{ key: string; targetPercent: number; calibrationPnl: number } | null>(null);
@@ -3443,22 +3443,34 @@ function Workspace() {
   function renderManualForwardCutIndicator() {
     if (!showManualTracker || broker !== 'binance' || replayState.active || manualForwardClosedBars.length < MANUAL_FORWARD_SNAPSHOT_BARS + MANUAL_FORWARD_EVALUATION_BARS || !chartRef.current || !manualForwardCutTime) return null;
     const chart = chartRef.current;
+    const startBar = manualForwardClosedBars[manualForwardCutIndex - MANUAL_FORWARD_SNAPSHOT_BARS];
+    const startTime = Number(startBar?.time ?? 0);
+    const startX = startTime ? chart.timeScale().timeToCoordinate(startTime as UTCTimestamp) : null;
     const firstForwardX = chart.timeScale().timeToCoordinate(manualForwardCutTime as UTCTimestamp);
     const lastForwardBar = manualForwardClosedBars[manualForwardCutIndex + MANUAL_FORWARD_EVALUATION_BARS - 1];
     const lastForwardX = lastForwardBar ? chart.timeScale().timeToCoordinate(lastForwardBar.time as UTCTimestamp) : null;
-    if (firstForwardX == null || lastForwardX == null) return null;
+    if (startX == null || firstForwardX == null || lastForwardX == null) return null;
+    const calibrationStartX = Number(startX);
     const x = Number(firstForwardX);
     const spacing = chart.timeScale().options().barSpacing;
     const right = Number(lastForwardX) + Math.max(1, Number(spacing) || 5) / 2;
+    const calibrationLeft = Math.max(0, Math.min(stageSize.width, calibrationStartX));
+    const calibrationRight = Math.max(calibrationLeft, Math.min(stageSize.width, x));
     const left = Math.max(0, Math.min(stageSize.width, x));
     const clippedRight = Math.max(left, Math.min(stageSize.width, right));
-    const labelX = Math.max(4, Math.min(stageSize.width - 116, x + 7));
+    const startLabelX = Math.max(4, Math.min(stageSize.width - 100, calibrationStartX + 7));
+    const finishLabelX = Math.max(4, Math.min(stageSize.width - 124, x + 7));
     return <g className="manual-forward-cut-indicator">
+      <rect x={calibrationLeft} y="0" width={Math.max(0, calibrationRight - calibrationLeft)} height={stageSize.height} className="manual-forward-snapshot-highlight" />
       <rect x={left} y="0" width={Math.max(0, clippedRight - left)} height={stageSize.height} className="manual-forward-window-highlight" />
+      <line x1={calibrationStartX} y1="0" x2={calibrationStartX} y2={stageSize.height} className="manual-forward-start-line" pointerEvents="none" />
+      <line x1={calibrationStartX} y1="0" x2={calibrationStartX} y2={stageSize.height} className="manual-forward-cut-handle" data-cut-handle="start" style={{ pointerEvents: 'stroke', cursor: 'ew-resize' }} onPointerDown={startManualForwardCutDrag} />
+      <rect x={startLabelX} y="38" width="92" height="19" rx="4" className="manual-forward-start-label-bg" pointerEvents="none" />
+      <text x={startLabelX + 6} y="51" className="manual-forward-start-label" pointerEvents="none">START TRACKER</text>
       <line x1={x} y1="0" x2={x} y2={stageSize.height} className="manual-forward-cut-line" pointerEvents="none" />
-      <line x1={x} y1="0" x2={x} y2={stageSize.height} className="manual-forward-cut-handle" style={{ pointerEvents: 'stroke', cursor: 'ew-resize' }} onPointerDown={startManualForwardCutDrag} />
-      <rect x={labelX} y="38" width="108" height="19" rx="4" className="manual-forward-cut-label-bg" pointerEvents="none" />
-      <text x={labelX + 6} y="51" className="manual-forward-cut-label" pointerEvents="none">INICIO FWD · 8H</text>
+      <line x1={x} y1="0" x2={x} y2={stageSize.height} className="manual-forward-cut-handle" data-cut-handle="finish" style={{ pointerEvents: 'stroke', cursor: 'ew-resize' }} onPointerDown={startManualForwardCutDrag} />
+      <rect x={finishLabelX} y="61" width="116" height="19" rx="4" className="manual-forward-cut-label-bg" pointerEvents="none" />
+      <text x={finishLabelX + 6} y="74" className="manual-forward-cut-label" pointerEvents="none">FINISH / FWD START</text>
     </g>;
   }
 
@@ -4590,7 +4602,7 @@ function Workspace() {
     return () => { active = false; };
   }, [showManualTracker, broker, symbolHistoryReady, symbol, replayState.active, manualForwardClosedBars, committedManualForwardCutTime, manualTrackerEffectivePeriod, manualTrackerStopPercent, manualTrackerLeverage]);
 
-  function manualForwardCutIndexAtPointer(event: PointerEvent<HTMLElement>) {
+  function manualForwardCutIndexAtPointer(event: PointerEvent<HTMLElement>, handle: 'start' | 'finish' = 'finish') {
     const bounds = chartStage.current?.getBoundingClientRect();
     const chart = chartRef.current;
     if (!bounds || !chart || manualForwardClosedBars.length === 0) return null;
@@ -4598,7 +4610,9 @@ function Workspace() {
     if (logical === null || logical === undefined || !Number.isFinite(Number(logical))) return null;
     const minimum = Math.min(MANUAL_FORWARD_SNAPSHOT_BARS, manualForwardClosedBars.length - 1);
     const maximum = Math.max(minimum, manualForwardClosedBars.length - MANUAL_FORWARD_EVALUATION_BARS);
-    const index = Math.max(minimum, Math.min(maximum, Math.round(Number(logical))));
+    const pointerIndex = Math.round(Number(logical));
+    const requestedFinishIndex = handle === 'start' ? pointerIndex + MANUAL_FORWARD_SNAPSHOT_BARS : pointerIndex;
+    const index = Math.max(minimum, Math.min(maximum, requestedFinishIndex));
     const bar = manualForwardClosedBars[index];
     return bar ? { index, time: Number(bar.time) } : null;
   }
@@ -4608,9 +4622,10 @@ function Workspace() {
     event.preventDefault();
     event.stopPropagation();
     manualForwardCutDraggingRef.current = true;
-    const start = manualForwardCutIndexAtPointer(event as unknown as PointerEvent<HTMLElement>);
+    const handle = event.currentTarget.dataset.cutHandle === 'start' ? 'start' : 'finish';
+    const start = manualForwardCutIndexAtPointer(event as unknown as PointerEvent<HTMLElement>, handle);
     const time = start?.time ?? manualForwardCutTime;
-    setManualForwardCutDrag({ symbol, time });
+    setManualForwardCutDrag({ symbol, time, handle });
     event.currentTarget.setPointerCapture(event.pointerId);
   }
 
@@ -4618,12 +4633,13 @@ function Workspace() {
     if (!manualForwardCutDraggingRef.current) return;
     event.preventDefault();
     event.stopPropagation();
-    const next = manualForwardCutIndexAtPointer(event);
+    const handle = manualForwardCutDrag?.handle ?? 'finish';
+    const next = manualForwardCutIndexAtPointer(event, handle);
     if (next && (manualForwardCutDrag?.symbol !== symbol || manualForwardCutDrag.time !== next.time)) {
       const now = performance.now();
       if (now - manualForwardCutLastUiUpdateRef.current < 33) return;
       manualForwardCutLastUiUpdateRef.current = now;
-      setManualForwardCutDrag({ symbol, time: next.time });
+      setManualForwardCutDrag({ symbol, time: next.time, handle });
     }
   }
 
@@ -4631,7 +4647,8 @@ function Workspace() {
     if (!manualForwardCutDraggingRef.current) return false;
     event.preventDefault();
     event.stopPropagation();
-    const final = cancel ? null : manualForwardCutIndexAtPointer(event);
+    const handle = manualForwardCutDrag?.handle ?? 'finish';
+    const final = cancel ? null : manualForwardCutIndexAtPointer(event, handle);
     const nextTime = final?.time ?? (cancel ? null : manualForwardCutDrag?.symbol === symbol ? manualForwardCutDrag.time : null);
     manualForwardCutDraggingRef.current = false;
     if (event.target instanceof Element && event.target.hasPointerCapture?.(event.pointerId)) event.target.releasePointerCapture(event.pointerId);
@@ -5380,12 +5397,13 @@ function Workspace() {
             : currentManualForwardCutResult?.status === 'NO_FORWARD_OPERATIONS'
               ? 'No hubo operaciones cerradas en la ventana forward de 8h.'
               : currentManualForwardCutResult?.status === 'READY'
-                ? 'Arrastra la línea cyan; al soltarla se recalcula esta ventana.'
+                ? 'Arrastra Start o Finish; las dos líneas mantienen el snapshot de 8h y recalculan el forward al soltar.'
                 : 'Esperando velas cerradas del símbolo.';
   const manualForwardCutResultCard = showManualTracker && broker === 'binance' ? <section className="manual-forward-cut-card" aria-label={`Corte forward manual de ${symbol}`}>
-    <header><strong>FORWARD DEL SÍMBOLO · {symbol}</strong><span>ARRASTRA LA LÍNEA CYAN EN EL GRÁFICO 1M</span></header>
+    <header><strong>FORWARD DEL SÍMBOLO · {symbol}</strong><span>START → FINISH = TRACKER 8H · FINISH → ADELANTE = FORWARD</span></header>
     <div className="manual-forward-cut-metrics">
-      <article><small>INICIO FORWARD</small><b>{manualForwardCutTime ? chartTimeLabel(manualForwardCutTime as UTCTimestamp, timezone, true) : '—'}</b></article>
+      <article><small>START · INICIO TRACKER</small><b>{manualForwardClosedBars[manualForwardCutIndex - MANUAL_FORWARD_SNAPSHOT_BARS] ? chartTimeLabel(manualForwardClosedBars[manualForwardCutIndex - MANUAL_FORWARD_SNAPSHOT_BARS].time as UTCTimestamp, timezone, true) : '—'}</b></article>
+      <article><small>FINISH · INICIO FORWARD</small><b>{manualForwardCutTime ? chartTimeLabel(manualForwardCutTime as UTCTimestamp, timezone, true) : '—'}</b></article>
       <article><small>TP OPTIMIZADO · SNAPSHOT 8H</small><b>{currentManualForwardCutResult?.targetPercent == null ? '—' : `${currentManualForwardCutResult.targetPercent.toFixed(2)}%`}</b></article>
       <article><small>PNL CALIBRACIÓN</small><b className={currentManualForwardCutResult?.calibrationPnl == null ? '' : currentManualForwardCutResult.calibrationPnl >= 0 ? 'forward-positive' : 'forward-negative'}>{currentManualForwardCutResult?.calibrationPnl == null ? '—' : `${currentManualForwardCutResult.calibrationPnl >= 0 ? '+' : ''}${currentManualForwardCutResult.calibrationPnl.toFixed(2)} USDT`}</b></article>
       <article><small>OPS CAL. · W/L</small><b>{currentManualForwardCutResult ? `${currentManualForwardCutResult.calibrationOperations} · ${currentManualForwardCutResult.calibrationWins}/${currentManualForwardCutResult.calibrationLosses}` : '—'}</b></article>
