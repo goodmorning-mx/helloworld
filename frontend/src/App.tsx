@@ -4300,10 +4300,13 @@ function Workspace() {
     closed: true,
     closeReason: operation.closeReason,
     status: operation.status as Drawing['status'],
-    start: { time: operation.start.time as UTCTimestamp, price: operation.start.price },
-    end: { time: operation.end.time as UTCTimestamp, price: operation.end.price },
-    stop: { time: operation.end.time as UTCTimestamp, price: operation.stop.price },
-    target: { time: operation.end.time as UTCTimestamp, price: operation.target.price },
+    // Simulation times represent the close instant (the next candle boundary),
+    // while the chart plots events on candle coordinates. Anchor each fill to
+    // the candle whose close produced it, rather than the following candle.
+    start: { time: (operation.start.time - 60) as UTCTimestamp, price: operation.start.price },
+    end: { time: (operation.end.time - 60) as UTCTimestamp, price: operation.end.price },
+    stop: { time: (operation.end.time - 60) as UTCTimestamp, price: operation.stop.price },
+    target: { time: (operation.end.time - 60) as UTCTimestamp, price: operation.target.price },
     pnl: operation.pnl,
     notional: operation.notional,
     leverage: operation.leverage,
