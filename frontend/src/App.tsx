@@ -248,6 +248,7 @@ type ManualTrackerCutResult = {
   forwardOperations: number;
   forwardWins: number;
   forwardLosses: number;
+  forwardOperationDetails: TrackerVirtualOperation[];
   forwardWinRate: number;
   forwardMaxDrawdownPercent: number | null;
   status: 'READY' | 'NOT_ENOUGH_HISTORY' | 'NO_CALIBRATION_OPERATIONS' | 'NO_FORWARD_OPERATIONS';
@@ -505,6 +506,7 @@ async function analyzeManualTrackerForwardAtCut(
     forwardOperations: 0,
     forwardWins: 0,
     forwardLosses: 0,
+    forwardOperationDetails: [],
     forwardWinRate: 0,
     forwardMaxDrawdownPercent: null,
     status: 'NOT_ENOUGH_HISTORY',
@@ -572,6 +574,7 @@ async function analyzeManualTrackerForwardAtCut(
     forwardOperations: forwardOperations.length,
     forwardWins,
     forwardLosses,
+    forwardOperationDetails: forwardOperations,
     forwardWinRate: forwardOperations.length ? forwardWins / forwardOperations.length * 100 : 0,
     forwardMaxDrawdownPercent: maxDrawdown,
     status: forwardOperations.length ? 'READY' : 'NO_FORWARD_OPERATIONS',
@@ -1931,7 +1934,7 @@ function Workspace() {
   }, [replayState.active, replayState.running]);
   type ChartPoint = { time: UTCTimestamp; price: number };
   type ChartCanvas = 'entry' | 'context';
-  type Drawing = { id?: string; symbol?: string; type: 'line' | 'ruler' | 'long' | 'short' | 'zoom'; start: ChartPoint; end: ChartPoint; stop?: ChartPoint; limitedStop?: ChartPoint; limitedStopRoePercent?: number; target?: ChartPoint; chart?: ChartCanvas; paper?: boolean; real?: boolean; backtest?: boolean; trackerLive?: boolean; manualTracker?: boolean; engineOwned?: boolean; closed?: boolean; limited?: boolean; closeReason?: 'TP' | 'SL' | 'MANUAL'; status?: 'OPEN' | 'CLOSED - WIN' | 'CLOSED - FAILED'; riskPercent?: number; quantity?: number; notional?: number; margin?: number; pnl?: number; resultRoePercent?: number; leverage?: number; fees?: number; balanceAfter?: number; bodyAveragePercentAtOpen?: number; bodyAveragePercentAtClose?: number; averageCandleVolatilityPercent?: number; averageCandleVolatilityCount?: number; finalTargetPercent?: number; finalTargetRoePercent?: number; maxRoe?: TrackerExtremePoint; realMaxRoe?: TrackerExtremePoint; minRoe?: TrackerExtremePoint; realMinRoe?: TrackerExtremePoint };
+  type Drawing = { id?: string; symbol?: string; type: 'line' | 'ruler' | 'long' | 'short' | 'zoom'; start: ChartPoint; end: ChartPoint; stop?: ChartPoint; limitedStop?: ChartPoint; limitedStopRoePercent?: number; target?: ChartPoint; chart?: ChartCanvas; paper?: boolean; real?: boolean; backtest?: boolean; trackerLive?: boolean; manualTracker?: boolean; forwardStudy?: boolean; engineOwned?: boolean; closed?: boolean; limited?: boolean; closeReason?: 'TP' | 'SL' | 'MANUAL'; status?: 'OPEN' | 'CLOSED - WIN' | 'CLOSED - FAILED'; riskPercent?: number; quantity?: number; notional?: number; margin?: number; pnl?: number; resultRoePercent?: number; leverage?: number; fees?: number; balanceAfter?: number; bodyAveragePercentAtOpen?: number; bodyAveragePercentAtClose?: number; averageCandleVolatilityPercent?: number; averageCandleVolatilityCount?: number; finalTargetPercent?: number; finalTargetRoePercent?: number; maxRoe?: TrackerExtremePoint; realMaxRoe?: TrackerExtremePoint; minRoe?: TrackerExtremePoint; realMinRoe?: TrackerExtremePoint };
   const [drawings, setDrawings] = useState<Drawing[]>([]);
   const [chartEventRules, setChartEventRules] = useState<ChartEventRule[]>(() => {
     try {
@@ -3450,11 +3453,13 @@ function Workspace() {
     const left = Math.max(0, Math.min(stageSize.width, x));
     const clippedRight = Math.max(left, Math.min(stageSize.width, right));
     const startLabelX = Math.max(4, Math.min(stageSize.width - 100, calibrationStartX + 7));
-    const finishLabelX = Math.max(4, Math.min(stageSize.width - 124, x + 7));
+    const finishLabelX = Math.max(4, Math.min(stageSize.width - 150, x + 7));
     const finishLabel = manualForwardCutBySymbol[symbol] == null && manualForwardFirstWinIndex >= 0 ? 'FIRST WIN / FWD' : 'FINISH / FWD START';
     return <g className="manual-forward-cut-indicator">
       <rect x={calibrationLeft} y="0" width={Math.max(0, calibrationRight - calibrationLeft)} height={stageSize.height} className="manual-forward-snapshot-highlight" />
       <rect x={left} y="0" width={Math.max(0, clippedRight - left)} height={stageSize.height} className="manual-forward-window-highlight" />
+      <rect x={finishLabelX} y="84" width="142" height="19" rx="4" className="manual-forward-balance-label-bg" pointerEvents="none" />
+      <text x={finishLabelX + 6} y="97" className="manual-forward-balance-label" pointerEvents="none">FWD · EQUITY 100 USDT</text>
       <line x1={calibrationStartX} y1="0" x2={calibrationStartX} y2={stageSize.height} className="manual-forward-start-line" pointerEvents="none" />
       <rect x={startLabelX} y="38" width="92" height="19" rx="4" className="manual-forward-start-label-bg" pointerEvents="none" />
       <text x={startLabelX + 6} y="51" className="manual-forward-start-label" pointerEvents="none">START TRACKER</text>
@@ -4400,7 +4405,7 @@ function Workspace() {
     const closedLoss = drawing.closed && drawing.status === 'CLOSED - FAILED' && (drawing.paper || drawing.backtest);
     const lossTop = Math.min(start.y, end.y);
     const lossHeight = Math.abs(start.y - end.y);
-    const paperClass = drawing.paper ? `paper-position ${drawing.real ? 'real-position' : ''} ${drawing.engineOwned ? 'engine-owned-paper' : ''} ${drawing.type === 'long' ? 'paper-long' : 'paper-short'}` : drawing.trackerLive ? 'tracker-live-position' : '';
+    const paperClass = drawing.forwardStudy ? 'forward-study-position' : drawing.paper ? `paper-position ${drawing.real ? 'real-position' : ''} ${drawing.engineOwned ? 'engine-owned-paper' : ''} ${drawing.type === 'long' ? 'paper-long' : 'paper-short'}` : drawing.trackerLive ? 'tracker-live-position' : '';
     const paperStatusLabel = drawing.closed ? (drawing.status === 'CLOSED - WIN' ? '✓ Win' : '✕ Failed') : 'Open';
     const paperStatusClass = drawing.closed ? (drawing.status === 'CLOSED - WIN' ? 'paper-operation-win' : 'paper-operation-failed') : 'paper-operation-open';
     const resultLabelClass = drawing.limited ? 'tracker-result-limited' : drawing.status === 'CLOSED - WIN' ? 'tracker-result-win' : drawing.status === 'CLOSED - FAILED' ? 'tracker-result-failed' : '';
@@ -4463,7 +4468,7 @@ function Workspace() {
     const resultTooltipTop = Math.max(6, trackerOperationHover ? trackerOperationHover.y - 300 : 6);
     const trackerHoverResultClass = drawing.status === 'CLOSED - WIN' ? 'tracker-hover-win' : drawing.status === 'CLOSED - FAILED' ? 'tracker-hover-fail' : 'tracker-hover-open';
     const trackerTooltip = trackerOperationHover?.id === operationId && hoveredMetricPoint ? <g className={`tracker-operation-tooltip ${trackerHoverResultClass}`} pointerEvents="none"><rect x={tooltipX(tooltipWidth)} y={hoveredTooltipTop} width={tooltipWidth} height="84" rx="5" /><text x={tooltipX(tooltipWidth) + 10} y={hoveredTooltipTop + 18}>{trackerOperationHover.label} · {formatRoePercent(hoveredRoe)}</text><text x={tooltipX(tooltipWidth) + 10} y={hoveredTooltipTop + 35}>PNL {formatLeveragedUsd(hoveredPnl)}</text><text x={tooltipX(tooltipWidth) + 10} y={hoveredTooltipTop + 52}>{chartTimeLabel(hoveredTime as Time, timezone, true)}</text><text className="tracker-operation-key-metric" x={tooltipX(tooltipWidth) + 10} y={hoveredTooltipTop + 71}>BALANCE  {drawing.balanceAfter?.toFixed(4) ?? '—'} USDT</text></g> : null;
-    const trackerSummaryTooltip = trackerOperationHover?.id === operationId && trackerOperationHover.label === 'OPERACIÓN' && trackerMetricRows.length ? <g className={`tracker-operation-summary-tooltip ${trackerHoverResultClass}`} pointerEvents="none"><rect x={tooltipX(tooltipWidth)} y={summaryTooltipTop} width={tooltipWidth} height="184" rx="5" /><text x={tooltipX(tooltipWidth) + 10} y={summaryTooltipTop + 18}>{drawing.manualTracker ? 'MANUAL' : 'TRACKER'} · {drawing.type.toUpperCase()} · {resultLabel}</text>{trackerMetricRows.map(([label, point], row) => <g key={label}><text x={tooltipX(tooltipWidth) + 10} y={summaryTooltipTop + 39 + row * 30}>{label.toUpperCase()} · {formatRoePercent(point.roePercent)}</text><text x={tooltipX(tooltipWidth) + 10} y={summaryTooltipTop + 54 + row * 30}>PNL · {formatLeveragedUsd(point.pnlUsd)}</text></g>)}<text className="tracker-operation-key-metric" x={tooltipX(tooltipWidth) + 10} y={summaryTooltipTop + 174}>BALANCE  {drawing.balanceAfter?.toFixed(4) ?? '—'} USDT</text></g> : null;
+    const trackerSummaryTooltip = trackerOperationHover?.id === operationId && trackerOperationHover.label === 'OPERACIÓN' && trackerMetricRows.length ? <g className={`tracker-operation-summary-tooltip ${trackerHoverResultClass}`} pointerEvents="none"><rect x={tooltipX(tooltipWidth)} y={summaryTooltipTop} width={tooltipWidth} height="184" rx="5" /><text x={tooltipX(tooltipWidth) + 10} y={summaryTooltipTop + 18}>{drawing.forwardStudy ? 'FORWARD · BASE 100 USDT' : drawing.manualTracker ? 'MANUAL' : 'TRACKER'} · {drawing.type.toUpperCase()} · {resultLabel}</text>{trackerMetricRows.map(([label, point], row) => <g key={label}><text x={tooltipX(tooltipWidth) + 10} y={summaryTooltipTop + 39 + row * 30}>{label.toUpperCase()} · {formatRoePercent(point.roePercent)}</text><text x={tooltipX(tooltipWidth) + 10} y={summaryTooltipTop + 54 + row * 30}>PNL · {formatLeveragedUsd(point.pnlUsd)}</text></g>)}<text className="tracker-operation-key-metric" x={tooltipX(tooltipWidth) + 10} y={summaryTooltipTop + 174}>BALANCE  {drawing.balanceAfter?.toFixed(4) ?? '—'} USDT</text></g> : null;
     const trackerMargin = drawing.margin ?? (drawing.notional != null ? drawing.notional / trackerLeverage : null);
     const trackerResultTheme = drawing.status === 'CLOSED - WIN' ? 'tracker-summary-win' : drawing.status === 'CLOSED - FAILED' ? 'tracker-summary-failed' : 'tracker-summary-open';
     const trackerOperationFee = drawing.fees ?? tradingCosts('binance', drawing.notional ?? 0).total;
@@ -4472,7 +4477,7 @@ function Workspace() {
       <rect x={tooltipX(tooltipWidth)} y={resultTooltipTop} width={tooltipWidth} height="290" rx="6" />
       <text className="tracker-result-emphasis" x={tooltipX(tooltipWidth) + 10} y={resultTooltipTop + 18}>RESULT · {formatRoePercent(resultRoe)}</text>
       <text className="tracker-result-emphasis" x={tooltipX(tooltipWidth) + 10} y={resultTooltipTop + 34}>PNL · {formatLeveragedUsd(resultPnl)}</text>
-      <text x={tooltipX(tooltipWidth) + 10} y={resultTooltipTop + 52}>{drawing.manualTracker ? 'MANUAL' : 'TRACKER'} · {drawing.type.toUpperCase()} · {resultLabel}</text>
+      <text x={tooltipX(tooltipWidth) + 10} y={resultTooltipTop + 52}>{drawing.forwardStudy ? 'FORWARD · BASE 100 USDT' : drawing.manualTracker ? 'MANUAL' : 'TRACKER'} · {drawing.type.toUpperCase()} · {resultLabel}</text>
       <text x={tooltipX(tooltipWidth) + 10} y={resultTooltipTop + 68}>LEVERAGE  {trackerLeverage.toFixed(1)}x</text>
       {trackerMargin != null && <text className="tracker-operation-key-metric" x={tooltipX(tooltipWidth) + 10} y={resultTooltipTop + 84}>MARGIN  {trackerMargin.toFixed(4)} USDT</text>}
       {drawing.notional != null && <text className="tracker-operation-key-metric" x={tooltipX(tooltipWidth) + 10} y={resultTooltipTop + 100}>NOTIONAL  {drawing.notional.toFixed(4)} USDT</text>}
@@ -4485,7 +4490,7 @@ function Workspace() {
       const operationHoverHit = <rect key={`${operationId}-operation-hover`} x={left} y={Math.min(targetTop, stopTop)} width={Math.max(width, 120)} height={Math.max(32, Math.abs(stopTop - targetTop) + Math.max(targetHeight, stopHeight))} fill="transparent" pointerEvents="all" onPointerEnter={() => setTrackerOperationHover({ id: operationId, x: left + 8, y: Math.min(targetTop, stopTop) + 12, label: 'OPERACIÓN', roePercent: resultRoe, pnlUsd: resultPnl, time: Number(drawing.end.time) })} onPointerLeave={() => setTrackerOperationHover(null)} />;
       handleNodes = [...handleNodes, ...trackerExtremeMarkers, operationHoverHit, resultHit, ...(trackerTooltip ? [trackerTooltip] : []), ...(trackerSummaryTooltip ? [trackerSummaryTooltip] : []), ...(trackerResultSummaryTooltip ? [trackerResultSummaryTooltip] : [])];
     }
-    return <g key={index} className={`${selectedClass ?? ''} ${paperClass} ${drawing.manualTracker ? 'manual-tracker-position' : ''} ${drawing.limited ? 'tracker-limited-operation' : ''}`}>{drawing.paper && canvas === 'context' && <><line x1={start.x} y1={0} x2={start.x} y2={overviewSize.height} className="paper-opening-index" /><text x={start.x + 6} y={18} className="paper-opening-label">Apertura · {chartTimeLabel(drawing.start.time, timezone, false)}</text></>}{closedLoss ? <rect x={left} y={lossTop} width={width} height={Math.max(1, lossHeight)} className="position-loss-closed" /> : <><rect x={left} y={targetTop} width={width} height={targetHeight} className={targetPercent >= 0 ? 'position-profit' : 'position-risk'} /><rect x={left} y={stopTop} width={width} height={stopHeight} className={riskPercent <= 0 ? 'position-risk' : 'position-profit'} /></>}<line x1={left} y1={start.y} x2={left + width} y2={start.y} className="position-entry" /><line x1={left} y1={end.y} x2={left + width} y2={end.y} className="paper-current-price" />{limitedStopPoint && (drawing.backtest || drawing.trackerLive) && <><line x1={left} y1={limitedStopPoint.y} x2={left + width} y2={limitedStopPoint.y} className="tracker-limited-stop-line" /><text x={left + width + 6} y={limitedStopPoint.y - 5} className="tracker-limited-stop-label">LIMITED TO {formatRoePercent(-Math.abs(drawing.limitedStopRoePercent ?? 0))}</text></>}{drawing.trackerLive && <><line x1={start.x} y1={targetPoint.y} x2={end.x} y2={targetPoint.y} className="tracker-live-target-line" /><line x1={start.x} y1={stop.y} x2={end.x} y2={stop.y} className="tracker-live-stop-line" /></>}{drawing.paper && <><text x={left + 8} y={Math.max(14, start.y - 8)} className={`paper-operation-label ${paperStatusClass}`}>{drawing.real ? 'BINANCE · REAL' : `Paper Operation · ${paperStatusLabel}`}</text><text x={left + 8} y={targetPoint.y - 10} className="paper-target-label">TP {targetLabel} · +{tpAmount.toFixed(2)} USDT{feeLabel}</text><text x={left + 8} y={stop.y + 18} className="paper-stop-label">SL {riskLabel} · -{slAmount.toFixed(2)} USDT{feeLabel}</text><text x={left + width + 8} y={end.y - 8} className={`paper-current-label ${livePnl >= 0 ? 'paper-current-profit' : 'paper-current-loss'}`}>PNL {livePnl >= 0 ? '+' : ''}{livePnl.toFixed(2)} USDT</text></>}{drawing.trackerLive && <><text x={left + 8} y={Math.max(14, start.y - 8)} className="position-label tracker-live-label">{drawing.manualTracker ? 'MANUAL EN VIVO' : 'TRACKER EN VIVO'} · {drawing.type.toUpperCase()}</text><text x={left + 8} y={targetPoint.y - 10} className="paper-target-label">{drawing.manualTracker ? 'TP MANUAL' : 'TP FIJADO'} {targetLabel} · +{tpAmount.toFixed(2)} USDT{feeLabel}</text><text x={left + 8} y={stopLabelY} className="paper-stop-label">SL {riskLabel} · -{slAmount.toFixed(2)} USDT{feeLabel}</text><text x={left + width + 8} y={currentPnlLabelY} className={`paper-current-label tracker-live-pnl-label ${livePnl >= 0 ? 'paper-current-profit' : 'paper-current-loss'}`}>PNL {livePnl >= 0 ? '+' : ''}{livePnl.toFixed(4)} USDT</text>{drawing.averageCandleVolatilityPercent != null && <text x={left + 8} y={Math.min(stageSize.height - 8, Math.max(start.y, targetPoint.y, stop.y) + 18)} className="tracker-live-volatility-label"><title>Promedio del rango high-low de las velas cerradas de 1 minuto desde después de la vela de entrada</title>VOL. MEDIA 1M {drawing.averageCandleVolatilityPercent.toFixed(3)}% · {drawing.averageCandleVolatilityCount ?? 0} VELAS</text>}</>}{!drawing.paper && drawing.backtest && trackerOperationHover?.id === operationId && <><text x={left + 8} y={targetTop + 18} className={`position-label tracker-hover-inline-label ${resultLabelClass}`}>{drawing.status === 'CLOSED - WIN' ? 'WIN' : 'FAIL'} · PNL {drawing.pnl != null ? `${drawing.pnl >= 0 ? '+' : ''}${drawing.pnl.toFixed(2)} USDT` : ''}</text><text x={left + 8} y={targetTop + 34} className={`position-label tracker-hover-inline-label ${resultLabelClass}`}>{drawing.manualTracker ? 'TP MANUAL' : 'TP FINAL'} {formatLeveragedPercent(drawing.finalTargetPercent ?? targetPercent)}</text><text x={left + 8} y={targetTop + 48} className={`position-label tracker-hover-inline-label ${resultLabelClass}`}>N AP {drawing.bodyAveragePercentAtOpen != null ? formatLeveragedPercent(drawing.bodyAveragePercentAtOpen) : '—'}</text><text x={left + 8} y={targetTop + 62} className={`position-label tracker-hover-inline-label ${resultLabelClass}`}>N CIERRE {drawing.bodyAveragePercentAtClose != null ? formatLeveragedPercent(drawing.bodyAveragePercentAtClose) : '—'}</text></>}{!drawing.paper && !drawing.backtest && !drawing.trackerLive && <><text x={left + 8} y={targetTop + 18} className="position-label">TP {targetLabel}</text><text x={left + 8} y={stopTop + 18} className="position-label">SL {riskLabel}</text><text x={left + 8} y={Math.max(targetTop, stopTop) + 34} className="position-label">R:R {rr.toFixed(2)}:1</text></>}{drawing.real ? null : drawing.paper ? handleNodes : handleNodes}</g>;
+    return <g key={index} className={`${selectedClass ?? ''} ${paperClass} ${drawing.manualTracker ? 'manual-tracker-position' : ''} ${drawing.limited ? 'tracker-limited-operation' : ''}`}>{drawing.paper && canvas === 'context' && <><line x1={start.x} y1={0} x2={start.x} y2={overviewSize.height} className="paper-opening-index" /><text x={start.x + 6} y={18} className="paper-opening-label">Apertura · {chartTimeLabel(drawing.start.time, timezone, false)}</text></>}{closedLoss ? <rect x={left} y={lossTop} width={width} height={Math.max(1, lossHeight)} className="position-loss-closed" /> : <><rect x={left} y={targetTop} width={width} height={targetHeight} className={targetPercent >= 0 ? 'position-profit' : 'position-risk'} /><rect x={left} y={stopTop} width={width} height={stopHeight} className={riskPercent <= 0 ? 'position-risk' : 'position-profit'} /></>}<line x1={left} y1={start.y} x2={left + width} y2={start.y} className="position-entry" /><line x1={left} y1={end.y} x2={left + width} y2={end.y} className="paper-current-price" />{limitedStopPoint && (drawing.backtest || drawing.trackerLive) && <><line x1={left} y1={limitedStopPoint.y} x2={left + width} y2={limitedStopPoint.y} className="tracker-limited-stop-line" /><text x={left + width + 6} y={limitedStopPoint.y - 5} className="tracker-limited-stop-label">LIMITED TO {formatRoePercent(-Math.abs(drawing.limitedStopRoePercent ?? 0))}</text></>}{drawing.trackerLive && <><line x1={start.x} y1={targetPoint.y} x2={end.x} y2={targetPoint.y} className="tracker-live-target-line" /><line x1={start.x} y1={stop.y} x2={end.x} y2={stop.y} className="tracker-live-stop-line" /></>}{drawing.paper && <><text x={left + 8} y={Math.max(14, start.y - 8)} className={`paper-operation-label ${paperStatusClass}`}>{drawing.real ? 'BINANCE · REAL' : `Paper Operation · ${paperStatusLabel}`}</text><text x={left + 8} y={targetPoint.y - 10} className="paper-target-label">TP {targetLabel} · +{tpAmount.toFixed(2)} USDT{feeLabel}</text><text x={left + 8} y={stop.y + 18} className="paper-stop-label">SL {riskLabel} · -{slAmount.toFixed(2)} USDT{feeLabel}</text><text x={left + width + 8} y={end.y - 8} className={`paper-current-label ${livePnl >= 0 ? 'paper-current-profit' : 'paper-current-loss'}`}>PNL {livePnl >= 0 ? '+' : ''}{livePnl.toFixed(2)} USDT</text></>}{drawing.trackerLive && <><text x={left + 8} y={Math.max(14, start.y - 8)} className="position-label tracker-live-label">{drawing.manualTracker ? 'MANUAL EN VIVO' : 'TRACKER EN VIVO'} · {drawing.type.toUpperCase()}</text><text x={left + 8} y={targetPoint.y - 10} className="paper-target-label">{drawing.manualTracker ? 'TP MANUAL' : 'TP FIJADO'} {targetLabel} · +{tpAmount.toFixed(2)} USDT{feeLabel}</text><text x={left + 8} y={stopLabelY} className="paper-stop-label">SL {riskLabel} · -{slAmount.toFixed(2)} USDT{feeLabel}</text><text x={left + width + 8} y={currentPnlLabelY} className={`paper-current-label tracker-live-pnl-label ${livePnl >= 0 ? 'paper-current-profit' : 'paper-current-loss'}`}>PNL {livePnl >= 0 ? '+' : ''}{livePnl.toFixed(4)} USDT</text>{drawing.averageCandleVolatilityPercent != null && <text x={left + 8} y={Math.min(stageSize.height - 8, Math.max(start.y, targetPoint.y, stop.y) + 18)} className="tracker-live-volatility-label"><title>Promedio del rango high-low de las velas cerradas de 1 minuto desde después de la vela de entrada</title>VOL. MEDIA 1M {drawing.averageCandleVolatilityPercent.toFixed(3)}% · {drawing.averageCandleVolatilityCount ?? 0} VELAS</text>}</>}{!drawing.paper && drawing.backtest && trackerOperationHover?.id === operationId && <><text x={left + 8} y={targetTop + 18} className={`position-label tracker-hover-inline-label ${resultLabelClass}`}>{drawing.status === 'CLOSED - WIN' ? 'WIN' : 'FAIL'} · PNL {drawing.pnl != null ? `${drawing.pnl >= 0 ? '+' : ''}${drawing.pnl.toFixed(2)} USDT` : ''}</text><text x={left + 8} y={targetTop + 34} className={`position-label tracker-hover-inline-label ${resultLabelClass}`}>{drawing.forwardStudy ? 'TP FORWARD' : drawing.manualTracker ? 'TP MANUAL' : 'TP FINAL'} {formatLeveragedPercent(drawing.finalTargetPercent ?? targetPercent)}</text><text x={left + 8} y={targetTop + 48} className={`position-label tracker-hover-inline-label ${resultLabelClass}`}>N AP {drawing.bodyAveragePercentAtOpen != null ? formatLeveragedPercent(drawing.bodyAveragePercentAtOpen) : '—'}</text><text x={left + 8} y={targetTop + 62} className={`position-label tracker-hover-inline-label ${resultLabelClass}`}>N CIERRE {drawing.bodyAveragePercentAtClose != null ? formatLeveragedPercent(drawing.bodyAveragePercentAtClose) : '—'}</text></>}{!drawing.paper && !drawing.backtest && !drawing.trackerLive && <><text x={left + 8} y={targetTop + 18} className="position-label">TP {targetLabel}</text><text x={left + 8} y={stopTop + 18} className="position-label">SL {riskLabel}</text><text x={left + 8} y={Math.max(targetTop, stopTop) + 34} className="position-label">R:R {rr.toFixed(2)}:1</text></>}{drawing.real ? null : drawing.paper ? handleNodes : handleNodes}</g>;
   };
 
   const currentBinanceMark = binanceLivePriceRef.current;
@@ -4807,6 +4812,8 @@ function Workspace() {
   const activeTrackerMark = broker === 'binance'
     ? binanceLivePriceRef.current?.symbol === symbol && Date.now() - binanceLivePriceRef.current.receivedAt <= 5_000 ? binanceLivePriceRef.current : null
     : latestActiveTrackerBar ? { time: latestActiveTrackerBar.time, price: latestActiveTrackerBar.close } : null;
+  const currentManualForwardCutStudy = manualForwardCutStudy?.symbol === symbol && manualForwardCutStudy.cutTime === manualForwardCutTime ? manualForwardCutStudy : null;
+  const currentManualForwardCutResult = currentManualForwardCutStudy?.result;
   const manualTrackerDrawings: Drawing[] = showManualTracker ? manualTrackerOperations.filter(operation => operation.closed).slice(-120).map(operation => ({
     id: `manual-${operation.id}`,
     symbol,
@@ -4839,6 +4846,41 @@ function Workspace() {
     minRoe: operation.minRoe,
     realMinRoe: operation.realMinRoe,
   })) : [];
+  const forwardStudyDrawings: Drawing[] = showManualTracker && broker === 'binance' && !replayState.active && currentManualForwardCutResult?.status === 'READY'
+    ? currentManualForwardCutResult.forwardOperationDetails.map(operation => ({
+      id: `forward-study-${symbol}-${operation.id}`,
+      symbol,
+      type: operation.side,
+      manualTracker: true,
+      forwardStudy: true,
+      backtest: true,
+      closed: true,
+      limited: operation.limited,
+      closeReason: operation.closeReason,
+      status: operation.status as Drawing['status'],
+      // The simulator records close events at the next candle boundary; chart
+      // candles are keyed by their open, so shift each event onto its source bar.
+      start: { time: (operation.start.time - 60) as UTCTimestamp, price: operation.start.price },
+      end: { time: (operation.end.time - 60) as UTCTimestamp, price: operation.end.price },
+      stop: { time: (operation.end.time - 60) as UTCTimestamp, price: operation.stop.price },
+      target: { time: (operation.end.time - 60) as UTCTimestamp, price: operation.target.price },
+      pnl: operation.pnl,
+      notional: operation.notional,
+      margin: operation.leverage > 0 ? operation.notional / operation.leverage : undefined,
+      leverage: operation.leverage,
+      fees: operation.fees ?? tradingCosts('binance', operation.notional).total,
+      balanceAfter: operation.balanceAfter,
+      resultRoePercent: operation.resultRoePercent,
+      bodyAveragePercentAtOpen: operation.bodyAveragePercentAtOpen,
+      bodyAveragePercentAtClose: operation.bodyAveragePercentAtClose,
+      finalTargetPercent: operation.finalTargetPercent,
+      finalTargetRoePercent: operation.finalTargetRoePercent,
+      maxRoe: operation.maxRoe,
+      realMaxRoe: operation.realMaxRoe,
+      minRoe: operation.minRoe,
+      realMinRoe: operation.realMinRoe,
+    }))
+    : [];
   const trackerCanonicalAnalysis = broker === 'binance' && !replayState.active && trackerScannerDetail?.symbol === symbol && trackerScannerDetail.operation_details ? trackerScannerDetail : null;
   const trackerClosedOperations = trackerVirtualOperations.filter(operation => operation.closed);
   const trackerLossLimitAnalysis = trackerCanonicalAnalysis ? (() => {
@@ -4929,7 +4971,7 @@ function Workspace() {
     realMinRoe: operation.realMinRoe,
   });
   });
-  const trackerLayerDrawings = [...backtestVisualDrawings, ...manualTrackerDrawings];
+  const trackerLayerDrawings = [...backtestVisualDrawings, ...manualTrackerDrawings, ...forwardStudyDrawings];
   const renderOhlcOverlay = (hover: OhlcHover | null) => hover ? <div className="chart-ohlc-overlay" aria-label="Datos OHLC de la vela seleccionada"><span className="chart-ohlc-time">{chartTimeLabel(hover.time, timezone, true)}</span><span>O <b>{formatPaperPrice(hover.open)}</b></span><span>H <b className="chart-ohlc-high">{formatPaperPrice(hover.high)}</b></span><span>L <b className="chart-ohlc-low">{formatPaperPrice(hover.low)}</b></span><span>C <b>{formatPaperPrice(hover.close)}</b></span></div> : null;
   const chartStageView = <div ref={chartStage} className={`chart-stage ${tool ? 'drawing-mode' : ''}`} onPointerDownCapture={startDrawing} onPointerMoveCapture={event => manualForwardCutDraggingRef.current ? moveManualForwardCutDrag(event) : updateDrawing(event)} onPointerUpCapture={event => { if (!finishManualForwardCutDrag(event)) finishDrawingAndCapture(event, 'entry'); }} onPointerCancelCapture={event => { if (!finishManualForwardCutDrag(event, true)) { setDrawingStart(null); setDrawingEnd(null); setMoveStart(null); panStartRef.current = null; setResizeStart(null); setLassoStart(null); setLassoEnd(null); } }}><div className="chart-viewport-snapshot" aria-label="Snapshot del viewport de entrada">X {entryViewportSnapshot.bars} · Futuro {entryViewportSnapshot.futureBars} · Y− {entryViewportSnapshot.yBelow}% · Y+ {entryViewportSnapshot.yAbove}%</div>
     {pendingBinanceTp && <div className="binance-tp-confirm" role="status"><span>Nuevo TP {pendingBinanceTp.symbol}: {formatPaperPrice(pendingBinanceTp.price)}</span><button type="button" onClick={() => void confirmBinanceTakeProfit()}>Confirmar TP</button><button type="button" onClick={() => { pendingBinanceTpRef.current = null; setPendingBinanceTp(null); }} aria-label="Cancelar cambio de TP">Cancelar</button></div>}{renderOhlcOverlay(entryOhlcHover)}
@@ -5396,8 +5438,6 @@ function Workspace() {
       <article className={`manual-control-tile manual-control-scanner-sum ${manualScannerChipProfit.value > 0 ? 'profit-positive' : manualScannerChipProfit.value < 0 ? 'profit-negative' : ''}`} title={`Suma de resultados del Tracker Manual en ${manualScannerChipProfit.count} símbolos; se recalcula con TP, SL y N actuales`}><small>SUMA TRACKER MANUAL · TODOS</small><strong>{manualScannerChipProfit.count ? `${manualScannerChipProfit.value >= 0 ? '+' : ''}${manualScannerChipProfit.value.toFixed(2)} USDT` : '—'}</strong><em>{manualScannerChipProfit.count}/{activeMarketSymbols.length} símbolos calculados</em></article>
     </div>
   </section> : null;
-  const currentManualForwardCutStudy = manualForwardCutStudy?.symbol === symbol && manualForwardCutStudy.cutTime === manualForwardCutTime ? manualForwardCutStudy : null;
-  const currentManualForwardCutResult = currentManualForwardCutStudy?.result;
   const manualForwardCutStatus = replayState.active
     ? 'Forward manual pausado durante Replay.'
     : manualForwardCutDrag?.symbol === symbol
@@ -5424,6 +5464,7 @@ function Workspace() {
     <div className="manual-forward-cut-metrics">
       <article><small>START · INICIO TRACKER 8H</small><b>{manualForwardClosedBars[manualForwardStartIndex] ? chartTimeLabel(manualForwardClosedBars[manualForwardStartIndex].time as UTCTimestamp, timezone, true) : '—'}</b></article>
       <article><small>FINISH · INICIO FORWARD</small><b>{manualForwardCutTime ? chartTimeLabel(manualForwardCutTime as UTCTimestamp, timezone, true) : '—'}</b></article>
+      <article><small>BALANCE INICIAL FORWARD</small><b className="forward-balance-reset">100.00 USDT</b></article>
       <article><small>TP OPTIMIZADO · START→FINISH</small><b>{currentManualForwardCutResult?.targetPercent == null ? '—' : `${currentManualForwardCutResult.targetPercent.toFixed(2)}%`}</b></article>
       <article><small>PNL CALIBRACIÓN</small><b className={currentManualForwardCutResult?.calibrationPnl == null ? '' : currentManualForwardCutResult.calibrationPnl >= 0 ? 'forward-positive' : 'forward-negative'}>{currentManualForwardCutResult?.calibrationPnl == null ? '—' : `${currentManualForwardCutResult.calibrationPnl >= 0 ? '+' : ''}${currentManualForwardCutResult.calibrationPnl.toFixed(2)} USDT`}</b></article>
       <article><small>OPS CAL. · W/L</small><b>{currentManualForwardCutResult ? `${currentManualForwardCutResult.calibrationOperations} · ${currentManualForwardCutResult.calibrationWins}/${currentManualForwardCutResult.calibrationLosses}` : '—'}</b></article>
