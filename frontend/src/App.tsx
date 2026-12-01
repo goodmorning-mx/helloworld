@@ -1391,6 +1391,13 @@ function Workspace() {
       return Object.fromEntries(Object.entries(saved).filter(([, value]) => typeof value === 'number' && Number.isFinite(value) && value >= .05 && value <= 20)) as Record<string, number>;
     } catch { return {}; }
   });
+  const [manualTrackerOptimalTargetsBySymbol, setManualTrackerOptimalTargetsBySymbol] = useState<Record<string, number>>(() => {
+    try {
+      const savedOptimal = localStorage.getItem('helloworld-manual-tracker-optimal-tp-by-symbol');
+      const saved = JSON.parse(savedOptimal ?? localStorage.getItem('helloworld-manual-tracker-tp-by-symbol') ?? '{}') as Record<string, unknown>;
+      return Object.fromEntries(Object.entries(saved).filter(([, value]) => typeof value === 'number' && Number.isFinite(value) && value >= .05 && value <= 20)) as Record<string, number>;
+    } catch { return {}; }
+  });
   const manualTrackerFallbackTargetRef = useRef(manualTrackerTargetPercent);
   const [manualTrackerTargetDraft, setManualTrackerTargetDraft] = useState(() => {
     const saved = Number(localStorage.getItem('helloworld-manual-tracker-tp-percent') ?? DEFAULT_MANUAL_TRACKER_TARGET_PERCENT);
@@ -1439,6 +1446,21 @@ function Workspace() {
     setManualTrackerTargetDraft(current => current === next.toFixed(2) ? current : next.toFixed(2));
     localStorage.setItem('helloworld-manual-tracker-tp-percent', String(next));
   }, [symbol, manualTrackerTargetsBySymbol]);
+  useEffect(() => {
+    localStorage.setItem('helloworld-manual-tracker-optimal-tp-by-symbol', JSON.stringify(manualTrackerOptimalTargetsBySymbol));
+  }, [manualTrackerOptimalTargetsBySymbol]);
+  const restoreManualTrackerOptimalTarget = () => {
+    const optimalTarget = manualTrackerOptimalTargetsBySymbol[symbol];
+    if (optimalTarget == null) return;
+    setManualTrackerTargetPercent(optimalTarget);
+    setManualTrackerTargetDraft(optimalTarget.toFixed(2));
+    localStorage.setItem('helloworld-manual-tracker-tp-percent', String(optimalTarget));
+    setManualTrackerTargetsBySymbol(current => {
+      const next = { ...current, [symbol]: optimalTarget };
+      localStorage.setItem('helloworld-manual-tracker-tp-by-symbol', JSON.stringify(next));
+      return next;
+    });
+  };
   const stepManualTrackerStop = (direction: -1 | 1) => {
     const next = Math.max(.05, Math.min(20, Number((manualTrackerStopPercent + direction * .05).toFixed(2))));
     setManualTrackerStopPercent(next);
@@ -1939,6 +1961,7 @@ function Workspace() {
               if (active) setScannerAnalysisProgress({ completed: optimizedSymbols.length, total: savedUniverse.length, phase: 'TP AUTO', currentSymbol: undefined, completedSymbols: [...optimizedSymbols] });
             }
             if (active && Object.keys(optimizedTargets).length) {
+              setManualTrackerOptimalTargetsBySymbol(current => ({ ...current, ...optimizedTargets }));
               setManualTrackerTargetsBySymbol(current => {
                 const next = { ...current, ...optimizedTargets };
                 localStorage.setItem('helloworld-manual-tracker-tp-by-symbol', JSON.stringify(next));
@@ -4846,7 +4869,7 @@ function Workspace() {
     <div className="manual-tracker-control-grid">
       <article className="manual-control-tile manual-control-result"><small>SUMA DEL SÍMBOLO · {symbol}</small><strong className={manualTrackerPnl >= 0 ? 'tracker-stat-win' : 'tracker-stat-loss'}>{manualTrackerPnl >= 0 ? '+' : ''}{manualTrackerPnl.toFixed(4)} USDT</strong><em>Balance {manualTrackerBalance.toFixed(4)} · {manualTrackerClosed.length} ops · {manualTrackerWins}W/{manualTrackerLosses}L · {manualTrackerClosed.length ? `${(manualTrackerWins / manualTrackerClosed.length * 100).toFixed(1)}% win` : '—'}</em></article>
       <article className={`manual-control-tile manual-control-scanner-result ${selectedSymbolScannerForward == null ? '' : selectedSymbolScannerForward >= 0 ? 'profit-positive' : 'profit-negative'}`} title="Exactamente el Forward del mismo símbolo en el chip scanner; usa el snapshot compartido"><small>SCANNER FWD · {symbol}</small><strong>{selectedSymbolScannerForward == null ? '—' : `${selectedSymbolScannerForward >= 0 ? '+' : ''}${selectedSymbolScannerForward.toFixed(2)} USDT`}</strong><em>Mismo resultado que el chip</em></article>
-      <article className="manual-control-tile manual-control-tp"><small>TP OBJETIVO</small><div className="manual-target-control"><button type="button" aria-label="Bajar TP en 0.05 puntos porcentuales" title="Bajar TP 0.05%" disabled={manualTrackerTargetPercent <= .05} onClick={() => stepManualTrackerTarget(-1)}>−</button><input className="manual-target-input" type="number" aria-label="TP del Tracker Manual en porcentaje" title="Escribe el TP manualmente (0.05% a 20%)" min="0.05" max="20" step="0.01" value={manualTrackerTargetDraft} onChange={event => setManualTrackerTargetDraft(event.target.value)} onBlur={commitManualTrackerTarget} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /><span className="manual-target-percent">%</span><button type="button" aria-label="Subir TP en 0.05 puntos porcentuales" title="Subir TP 0.05%" disabled={manualTrackerTargetPercent >= 20} onClick={() => stepManualTrackerTarget(1)}>+</button></div></article>
+      <article className="manual-control-tile manual-control-tp"><small>TP OBJETIVO</small><div className="manual-target-control"><button type="button" aria-label="Bajar TP en 0.05 puntos porcentuales" title="Bajar TP 0.05%" disabled={manualTrackerTargetPercent <= .05} onClick={() => stepManualTrackerTarget(-1)}>−</button><input className="manual-target-input" type="number" aria-label="TP del Tracker Manual en porcentaje" title="Escribe el TP manualmente (0.05% a 20%)" min="0.05" max="20" step="0.01" value={manualTrackerTargetDraft} onChange={event => setManualTrackerTargetDraft(event.target.value)} onBlur={commitManualTrackerTarget} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /><span className="manual-target-percent">%</span><button type="button" aria-label="Subir TP en 0.05 puntos porcentuales" title="Subir TP 0.05%" disabled={manualTrackerTargetPercent >= 20} onClick={() => stepManualTrackerTarget(1)}>+</button><button type="button" className="manual-optimal-tp-button" aria-label={`Restablecer TP óptimo para ${symbol}`} title={manualTrackerOptimalTargetsBySymbol[symbol] == null ? 'Ejecuta SCAN AUTO para guardar el TP óptimo de este símbolo' : `Restaurar TP óptimo de ${symbol}: ${manualTrackerOptimalTargetsBySymbol[symbol].toFixed(2)}%`} disabled={manualTrackerOptimalTargetsBySymbol[symbol] == null} onClick={restoreManualTrackerOptimalTarget}>↺</button></div></article>
       <article className="manual-control-tile manual-control-sl"><small>SL FIJO · %</small><div className="manual-target-control manual-stop-control"><button type="button" aria-label="Bajar SL en 0.05 puntos porcentuales" title="Bajar SL 0.05%" disabled={manualTrackerStopPercent <= .05} onClick={() => stepManualTrackerStop(-1)}>−</button><input className="manual-stop-input" type="number" aria-label="SL fijo del Tracker Manual en porcentaje" title="Escribe el SL fijo (0.05% a 20%)" min="0.05" max="20" step="0.01" value={manualTrackerStopDraft} onChange={event => setManualTrackerStopDraft(event.target.value)} onBlur={commitManualTrackerStop} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /><span className="manual-stop-percent">%</span><button type="button" aria-label="Subir SL en 0.05 puntos porcentuales" title="Subir SL 0.05%" disabled={manualTrackerStopPercent >= 20} onClick={() => stepManualTrackerStop(1)}>+</button></div></article>
       <article className="manual-control-tile manual-control-leverage"><small>LEVERAGE PREVIEW</small><strong>{manualTrackerLeverage.toFixed(1)}x</strong><em>Margen usado: 100% del balance</em></article>
       <article className="manual-control-tile manual-control-period"><small>N VELAS</small><input className="manual-period-indicator" aria-label="N de velas del Tracker Manual" title="N de velas del Tracker Manual · editable" type="number" min="4" max="20" step="1" value={manualTrackerPeriodDraft} onChange={event => setManualTrackerPeriodDraft(event.target.value)} onBlur={() => { setManualTrackerPeriod(manualTrackerEffectivePeriod); setManualTrackerPeriodDraft(String(manualTrackerEffectivePeriod)); localStorage.setItem('helloworld-manual-tracker-period', String(manualTrackerEffectivePeriod)); }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></article>
