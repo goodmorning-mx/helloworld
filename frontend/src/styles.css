@@ -480,7 +480,7 @@
 .manual-forward-cut-card { display: grid; gap: .4rem; margin: 0 0 .55rem; padding: .5rem .6rem; border: 1px solid #176a78; border-radius: 7px; background: linear-gradient(100deg, #09171c, #101820 60%, #0c2024); }
 .manual-forward-cut-card > header { display: flex; align-items: baseline; justify-content: space-between; gap: .6rem; color: #69e9f4; font: 800 .57rem 'DM Mono', monospace; letter-spacing: .06em; }
 .manual-forward-cut-card > header span { color: #829eaa; font: 600 .47rem 'DM Mono', monospace; }
-.manual-forward-cut-metrics { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: .3rem; }
+.manual-forward-cut-metrics { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: .3rem; }
 .manual-forward-cut-metrics article { display: grid; min-width: 0; gap: .18rem; padding: .34rem .4rem; border: 1px solid #23434d; border-radius: 5px; background: #0a141a; }
 .manual-forward-cut-metrics small { overflow: hidden; color: #87a4ae; font: 600 .45rem 'DM Mono', monospace; text-overflow: ellipsis; white-space: nowrap; }
 .manual-forward-cut-metrics b { overflow: hidden; color: #d4e7eb; font: 800 .62rem 'DM Mono', monospace; text-overflow: ellipsis; white-space: nowrap; }
@@ -488,8 +488,12 @@
 .manual-forward-cut-metrics b.forward-negative { color: #ff8588; }
 .manual-forward-cut-status { color: #91a9b3; font: 500 .48rem 'DM Mono', monospace; }
 .manual-forward-window-highlight { fill: #14cce2; opacity: .075; pointer-events: none; }
+.manual-forward-snapshot-highlight { fill: #7b61ff; opacity: .065; pointer-events: none; }
+.manual-forward-start-line { stroke: #b58cff; stroke-width: 2.25; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 4px #9b6dff99); }
 .manual-forward-cut-line { stroke: #27e5f4; stroke-width: 2.5; stroke-dasharray: 7 4; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 4px #15dbea99); }
 .manual-forward-cut-handle { stroke: transparent; stroke-width: 18; vector-effect: non-scaling-stroke; cursor: ew-resize; }
+.manual-forward-start-label-bg { fill: #1b1230; stroke: #a47cff; stroke-width: 1; }
+.manual-forward-start-label { fill: #d0b9ff; font: 800 9px 'DM Mono', monospace; letter-spacing: .04em; }
 .manual-forward-cut-label-bg { fill: #08252b; stroke: #21d5e5; stroke-width: 1; }
 .manual-forward-cut-label { fill: #91f4fc; font: 800 9px 'DM Mono', monospace; letter-spacing: .04em; }
 .manual-forward-heading { display: grid; gap: .18rem; color: #8cecf5; font: 800 .58rem 'DM Mono', monospace; letter-spacing: .06em; }
