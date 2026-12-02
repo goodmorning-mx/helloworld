@@ -126,11 +126,11 @@ function hasFreshRecentBar(bars: MarketBar[], interval: string) {
 
 /** Share an in-flight history request so entry/context charts and scanner
  * preloading never request the same symbol/interval twice. */
-export function requestRecentBars(symbol: string, interval: string, loader: (cachedBars: MarketBar[]) => Promise<MarketBar[]>): Promise<MarketBar[]> {
+export function requestRecentBars(symbol: string, interval: string, loader: (cachedBars: MarketBar[]) => Promise<MarketBar[]>, minimumBars = 0): Promise<MarketBar[]> {
   const key = cacheKey(symbol, interval);
   const existing = recentRequests.get(key);
   if (existing) return existing;
-  const request = readCachedBars(symbol, interval).then(cached => hasFreshRecentBar(cached, interval) ? cached : loader(cached)).finally(() => recentRequests.delete(key));
+  const request = readCachedBars(symbol, interval).then(cached => hasFreshRecentBar(cached, interval) && cached.length >= minimumBars ? cached : loader(cached)).finally(() => recentRequests.delete(key));
   recentRequests.set(key, request);
   return request;
 }
@@ -146,11 +146,11 @@ function drainPreloadQueue() {
 
 /** Schedule low-priority history warming without competing with a selected
  * symbol's immediate request. */
-export function preloadRecentBars(symbol: string, interval: string, loader: (cachedBars: MarketBar[]) => Promise<MarketBar[]>): Promise<MarketBar[]> {
+export function preloadRecentBars(symbol: string, interval: string, loader: (cachedBars: MarketBar[]) => Promise<MarketBar[]>, minimumBars = 0): Promise<MarketBar[]> {
   return new Promise((resolve, reject) => {
     preloadQueue.push(() => {
       void readCachedBars(symbol, interval)
-        .then(cached => hasFreshRecentBar(cached, interval) ? cached : requestRecentBars(symbol, interval, loader))
+        .then(cached => hasFreshRecentBar(cached, interval) && cached.length >= minimumBars ? cached : requestRecentBars(symbol, interval, loader, minimumBars))
         .then(bars => { void cacheBars(symbol, interval, bars); return bars; })
         .then(resolve, reject)
         .finally(() => { activePreloads -= 1; drainPreloadQueue(); });
