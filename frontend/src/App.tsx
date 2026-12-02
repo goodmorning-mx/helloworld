@@ -2039,6 +2039,8 @@ function Workspace() {
   const manualScanModeRef = useRef<'manual' | 'combined' | null>(null);
   const manualCombinedWindowRef = useRef<{ startTime: number; finishTime: number; forwardStartTime: number; forwardFinishTime: number }>({ startTime: 0, finishTime: 0, forwardStartTime: 0, forwardFinishTime: 0 });
   const [manualScannerBarsBySymbol, setManualScannerBarsBySymbol] = useState<Record<string, MarketBar[]>>({});
+  const manualScannerBarsBySymbolRef = useRef(manualScannerBarsBySymbol);
+  manualScannerBarsBySymbolRef.current = manualScannerBarsBySymbol;
   const [manualCombinedScanResultsBySymbol, setManualCombinedScanResultsBySymbol] = useState<Record<string, ManualScannerCombinedResult>>({});
   const [manualForwardStartBySymbol, setManualForwardStartBySymbol] = useState<Record<string, number>>(() => {
     try {
@@ -2208,7 +2210,7 @@ function Workspace() {
                 if (!bars.length) throw new Error(`No hay velas cerradas para ${candidate.symbol}.`);
                 await cacheBars(candidate.symbol, '1m', bars);
                 loadedBarsBySymbol[candidate.symbol] = bars;
-                if (active) setManualScannerBarsBySymbol(current => ({ ...current, [candidate.symbol]: isCombinedScan ? bars.slice(-480) : bars }));
+                if (active) setManualScannerBarsBySymbol(current => ({ ...current, [candidate.symbol]: bars }));
               } catch {
                 failed += 1;
                 if (active) setManualScannerBarsBySymbol(current => ({ ...current, [candidate.symbol]: [] }));
@@ -2720,6 +2722,26 @@ function Workspace() {
     candleDataRef.current = [];
     candleBarsRef.current = [];
     entryHeikinAshiBarsRef.current = [];
+    // Seed the chart with the exact scanner window before its async history
+    // refresh so cached Tracker drawings never sit over an empty chart.
+    const scannerCachedBars = broker === 'binance' ? manualScannerBarsBySymbolRef.current[symbol] ?? [] : [];
+    if (scannerCachedBars.length) {
+      const parsed = scannerCachedBars.map(bar => ({ time: Number(bar.time) as UTCTimestamp, open: Number(bar.open), high: Number(bar.high), low: Number(bar.low), close: Number(bar.close) }));
+      candleBarsRef.current = parsed;
+      candleDataRef.current = parsed.map(({ time, close }) => ({ time, close }));
+      const visibleBars = renderBars(parsed, MAX_ENTRY_RENDER_BARS);
+      initializingViewport = true;
+      if (showHeikinAshi) {
+        entryHeikinAshiBarsRef.current = calculateHeikinAshi(visibleBars) as LiveBar[];
+        setDataPreservingRange(entryHeikinAshiBarsRef.current);
+      } else setDataPreservingRange(visibleBars);
+      applyDefaultChartViewport(chart, visibleBars, ENTRY_VIEWPORT_DEFAULTS.bars, ENTRY_VIEWPORT_DEFAULTS.futureBars, ENTRY_VIEWPORT_DEFAULTS.yBelow, ENTRY_VIEWPORT_DEFAULTS.yAbove);
+      syncViewportSnapshot(chart, visibleBars, setEntryViewportSnapshot);
+      requestAnimationFrame(() => { if (active) initializingViewport = false; });
+      setReplayStartTime(Number(parsed[parsed.length - 1]?.time) || null);
+      setSymbolHistoryReady(true);
+      setTrackerRevision(value => value + 1);
+    }
     if (broker === 'ctrader') {
       let polling = 0;
       // A cTrader weekend can contain no candles in the last 24 hours. Keep
@@ -2789,9 +2811,9 @@ function Workspace() {
     void readCachedBars(symbol, entryInterval).then(cached => {
       if (!active || cached.length === 0) return;
       const parsed = cached.map(bar => ({ time: Number(bar.time) as UTCTimestamp, open: Number(bar.open), high: Number(bar.high), low: Number(bar.low), close: Number(bar.close) }));
-      candleBarsRef.current = parsed;
-      candleDataRef.current = parsed.map(({ time, close }) => ({ time, close }));
-      const visibleBars = renderBars(parsed, MAX_ENTRY_RENDER_BARS);
+      candleBarsRef.current = candleBarsRef.current.length ? mergeBars(candleBarsRef.current, parsed) : parsed;
+      candleDataRef.current = candleBarsRef.current.map(({ time, close }) => ({ time, close }));
+      const visibleBars = renderBars(candleBarsRef.current, MAX_ENTRY_RENDER_BARS);
       initializingViewport = true;
       if (showHeikinAshi) {
         entryHeikinAshiBarsRef.current = calculateHeikinAshi(visibleBars) as LiveBar[];
@@ -4735,8 +4757,32 @@ function Workspace() {
   const currentManualForwardCutStudy = manualForwardCutStudy?.symbol === symbol ? manualForwardCutStudy : null;
   const currentManualForwardCutResult = currentManualForwardCutStudy?.result;
   const selectedManualCombinedScan = manualCombinedScanResultsBySymbol[symbol] ?? null;
+  const selectedManualScannerBars = manualScannerBarsBySymbol[symbol] ?? [];
+  const selectedManualScannerOperations = useMemo(() => {
+    if (!showManualTracker || selectedManualCombinedScan) return [] as TrackerVirtualOperation[];
+    const candidate = activeMarketSymbols.find(item => item.symbol === symbol);
+    const bars = selectedManualScannerBars.slice(-480).map(bar => ({ time: Number(bar.time), open: Number(bar.open), high: Number(bar.high), low: Number(bar.low), close: Number(bar.close) }));
+    if (bars.length <= manualTrackerEffectivePeriod) return [] as TrackerVirtualOperation[];
+    const targetPercent = manualTrackerTargetsBySymbol[symbol] ?? (candidate ? manualTrackerFallbackTargetRef.current : manualTrackerTargetPercent);
+    return runTrackerVisualSimulation(
+      bars,
+      manualTrackerEffectivePeriod,
+      manualTrackerStopPercent,
+      targetPercent,
+      MANUAL_TRACKER_INITIAL_BALANCE_USDT,
+      100,
+      candidate?.leverage ?? manualTrackerLeverage,
+      true,
+      null,
+      undefined,
+      true,
+    ).filter(operation => operation.closed);
+  }, [showManualTracker, selectedManualCombinedScan, activeMarketSymbols, selectedManualScannerBars, symbol, manualTrackerEffectivePeriod, manualTrackerTargetsBySymbol, manualTrackerTargetPercent, manualTrackerStopPercent, manualTrackerLeverage]);
+  const displayedManualCalibrationOperations = currentManualForwardCutResult?.calibrationOperationDetails
+    ?? selectedManualCombinedScan?.calibrationOperationDetails
+    ?? selectedManualScannerOperations;
   const hasSelectedManualScan = selectedManualCombinedScan !== null;
-  const hasForwardCalibration = hasSelectedManualScan || Boolean(currentManualForwardCutResult?.calibrationOperationDetails.length);
+  const hasForwardCalibration = hasSelectedManualScan || displayedManualCalibrationOperations.length > 0;
   const manualTrackerDrawings: Drawing[] = showManualTracker && !hasForwardCalibration ? manualTrackerOperations.filter(operation => operation.closed).slice(-120).map(operation => ({
     id: `manual-${operation.id}`,
     symbol,
@@ -4804,7 +4850,7 @@ function Workspace() {
       realMinRoe: operation.realMinRoe,
     });
   const calibrationStudyDrawings: Drawing[] = showManualTracker && broker === 'binance' && !replayState.active && hasForwardCalibration
-    ? (currentManualForwardCutResult?.calibrationOperationDetails ?? selectedManualCombinedScan?.calibrationOperationDetails ?? []).map(operation => mapForwardStudyOperation(operation, 'CALIBRATION'))
+    ? displayedManualCalibrationOperations.map(operation => mapForwardStudyOperation(operation, 'CALIBRATION'))
     : [];
   const forwardStudyDrawings: Drawing[] = showManualTracker && broker === 'binance' && !replayState.active && (currentManualForwardCutResult?.status === 'READY' || selectedManualCombinedScan?.status === 'READY')
     ? (currentManualForwardCutResult?.forwardOperationDetails ?? selectedManualCombinedScan?.forwardOperationDetails ?? []).map(operation => mapForwardStudyOperation(operation, 'FORWARD'))
@@ -5054,7 +5100,7 @@ function Workspace() {
       losses: combined.calibrationLosses,
       bars: Math.max(0, Math.round((combined.cutTime - combined.startTime) / 60)),
     }] as const;
-    const bars = manualScannerBarsBySymbol[candidate.symbol] ?? [];
+    const bars = (manualScannerBarsBySymbol[candidate.symbol] ?? []).slice(-480);
     if (bars.length <= manualTrackerEffectivePeriod) return [candidate.symbol, null] as const;
     const operations = runTrackerVisualSimulation(
       bars,
