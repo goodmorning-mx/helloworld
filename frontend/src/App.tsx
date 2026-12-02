@@ -578,7 +578,128 @@ async function analyzeManualTrackerForwardAtCut(
 
 const MANUAL_FORWARD_SNAPSHOT_BARS = 8 * 60;
 const MANUAL_FORWARD_TOTAL_BARS = MANUAL_FORWARD_SNAPSHOT_BARS * 2;
-const MANUAL_FORWARD_MIN_SEGMENT_BARS = 60;
+
+function manualForwardMinimumSegmentBars(trackerPeriod: number) {
+  // A segment must contain the configured Tracker lookback and at least one
+  // evaluated candle. With 1m source candles this keeps the marker granular to
+  // one minute, including periods shorter than an hour.
+  return Math.max(1, trackerPeriod);
+}
+
+function formatManualStudyDuration(hours: number) {
+  const minutes = Math.max(0, Math.round(hours * 60));
+  return minutes < 60 ? `${minutes}m` : `${(minutes / 60).toFixed(1)}h`;
+}
+
+type ManualForwardCutMarker = 'start' | 'boundary';
+
+function ManualForwardCutIndicator({
+  bars,
+  startIndex,
+  cutIndex,
+  lastIndex,
+  minimumStartIndex,
+  minimumSegmentBars,
+  width,
+  height,
+  barSpacing,
+  indexAtClientX,
+  timeToCoordinate,
+  onCommit,
+  onReset,
+}: {
+  bars: Array<{ time: number }>;
+  startIndex: number;
+  cutIndex: number;
+  lastIndex: number;
+  minimumStartIndex: number;
+  minimumSegmentBars: number;
+  width: number;
+  height: number;
+  barSpacing: number;
+  indexAtClientX: (clientX: number) => number | null;
+  timeToCoordinate: (time: number) => number | null;
+  onCommit: (marker: ManualForwardCutMarker, time: number) => void;
+  onReset: (marker: ManualForwardCutMarker) => void;
+}) {
+  const [drag, setDrag] = useState<{ marker: ManualForwardCutMarker; index: number } | null>(null);
+  const visualStartIndex = drag?.marker === 'start'
+    ? Math.max(minimumStartIndex, Math.min(cutIndex - minimumSegmentBars, drag.index))
+    : startIndex;
+  const visualCutIndex = drag?.marker === 'boundary'
+    ? Math.max(visualStartIndex + minimumSegmentBars, Math.min(lastIndex, drag.index))
+    : cutIndex;
+  const startTime = Number(bars[visualStartIndex]?.time ?? 0);
+  const cutTime = Number(bars[visualCutIndex]?.time ?? 0);
+  const finishTime = Number(bars[lastIndex]?.time ?? 0);
+  const startX = startTime ? timeToCoordinate(startTime) : null;
+  const cutX = cutTime ? timeToCoordinate(cutTime) : null;
+  const finishX = finishTime ? timeToCoordinate(finishTime) : null;
+  if (startX == null || cutX == null || finishX == null) return null;
+  const spacing = Math.max(1, barSpacing);
+  const calibrationLeft = Math.max(0, Math.min(width, startX));
+  const calibrationRight = Math.max(calibrationLeft, Math.min(width, cutX));
+  const forwardLeft = Math.max(0, Math.min(width, cutX));
+  const forwardRight = Math.max(forwardLeft, Math.min(width, finishX + (Math.abs(finishX - cutX) < 1 ? 0 : spacing / 2)));
+  const labelX = (x: number, labelWidth: number) => Math.max(4, Math.min(width - labelWidth - 4, x + 7));
+  const startLabelX = labelX(startX, 110);
+  const finishBackLabelX = labelX(cutX, 116);
+  const startForwardLabelX = labelX(cutX, 112);
+  const finishForwardLabelX = labelX(finishX, 116);
+
+  const markerIndex = (clientX: number, marker: ManualForwardCutMarker) => {
+    const pointerIndex = indexAtClientX(clientX);
+    if (pointerIndex == null) return null;
+    const minimum = marker === 'start' ? minimumStartIndex : startIndex + minimumSegmentBars;
+    const maximum = marker === 'start' ? cutIndex - minimumSegmentBars : lastIndex;
+    return Math.max(minimum, Math.min(maximum, pointerIndex));
+  };
+  const beginDrag = (event: PointerEvent<SVGLineElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const marker = event.currentTarget.dataset.cutHandle === 'boundary' ? 'boundary' : 'start';
+    const index = markerIndex(event.clientX, marker);
+    if (index == null) return;
+    setDrag({ marker, index });
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+  const moveDrag = (event: PointerEvent<SVGGElement>) => {
+    if (!drag) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const index = markerIndex(event.clientX, drag.marker);
+    if (index != null && index !== drag.index) setDrag({ ...drag, index });
+  };
+  const finishDrag = (event: PointerEvent<SVGGElement>, cancel = false) => {
+    if (!drag) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const index = cancel ? null : markerIndex(event.clientX, drag.marker);
+    const time = index == null ? null : Number(bars[index]?.time ?? 0);
+    if (time != null) onCommit(drag.marker, time);
+    setDrag(null);
+  };
+
+  return <g className="manual-forward-cut-indicator" onPointerMove={moveDrag} onPointerUp={event => finishDrag(event)} onPointerCancel={event => finishDrag(event, true)}>
+    <rect x={calibrationLeft} y="0" width={Math.max(0, calibrationRight - calibrationLeft)} height={height} className="manual-forward-snapshot-highlight" />
+    <rect x={forwardLeft} y="0" width={Math.max(0, forwardRight - forwardLeft)} height={height} className="manual-forward-window-highlight" />
+    <line x1={startX} y1="0" x2={startX} y2={height} className="manual-forward-start-line" pointerEvents="none" />
+    <line x1={startX} y1="0" x2={startX} y2={height} className="manual-forward-cut-handle manual-forward-start-handle" data-cut-handle="start" style={{ pointerEvents: 'stroke', cursor: 'ew-resize' }} onPointerDown={beginDrag} onDoubleClick={event => { event.stopPropagation(); onReset('start'); }} />
+    <line x1={cutX} y1="0" x2={cutX} y2={height} className="manual-forward-cut-line" pointerEvents="none" />
+    <line x1={cutX} y1="0" x2={cutX} y2={height} className="manual-forward-cut-handle manual-forward-finish-handle" data-cut-handle="boundary" style={{ pointerEvents: 'stroke', cursor: 'ew-resize' }} onPointerDown={beginDrag} onDoubleClick={event => { event.stopPropagation(); onReset('boundary'); }} />
+    <line x1={cutX} y1="0" x2={cutX} y2={height} className="manual-forward-forward-start-line" pointerEvents="none" />
+    <line x1={finishX} y1="0" x2={finishX} y2={height} className="manual-forward-forward-finish-line" pointerEvents="none" />
+    <line x1={finishX} y1="0" x2={finishX} y2={height} className="manual-forward-cut-handle manual-forward-forward-finish-handle" pointerEvents="none" />
+    <rect x={startLabelX} y="38" width="110" height="19" rx="4" className="manual-forward-start-label-bg" pointerEvents="none" />
+    <text x={startLabelX + 6} y="51" className="manual-forward-start-label" pointerEvents="none">START · BACK</text>
+    <rect x={finishBackLabelX} y="61" width="116" height="19" rx="4" className="manual-forward-cut-label-bg" pointerEvents="none" />
+    <text x={finishBackLabelX + 6} y="74" className="manual-forward-cut-label" pointerEvents="none">FINISH · BACK</text>
+    <rect x={startForwardLabelX} y="84" width="112" height="19" rx="4" className="manual-forward-forward-start-label-bg" pointerEvents="none" />
+    <text x={startForwardLabelX + 6} y="97" className="manual-forward-forward-start-label" pointerEvents="none">START · FWD.</text>
+    <rect x={finishForwardLabelX} y="107" width="116" height="19" rx="4" className="manual-forward-forward-finish-label-bg" pointerEvents="none" />
+    <text x={finishForwardLabelX + 6} y="120" className="manual-forward-forward-finish-label" pointerEvents="none">FINISH · FWD.</text>
+  </g>;
+}
 
 const INITIAL_CONTEXT_BARS = 180;
 const MAX_CHART_HISTORY_SECONDS = 2 * 86400;
@@ -1931,9 +2052,6 @@ function Workspace() {
       return Object.fromEntries(Object.entries(stored).filter(([, value]) => typeof value === 'number' && Number.isFinite(value))) as Record<string, number>;
     } catch { return {}; }
   });
-  const [manualForwardCutDrag, setManualForwardCutDrag] = useState<{ symbol: string; time: number; handle: 'start' | 'boundary' } | null>(null);
-  const manualForwardCutDraggingRef = useRef(false);
-  const manualForwardCutLastUiUpdateRef = useRef(0);
   const manualForwardFitRef = useRef<{ key: string; targetPercent: number; calibrationPnl: number } | null>(null);
   const [manualForwardCutStudy, setManualForwardCutStudy] = useState<{ symbol: string; startTime: number; cutTime: number; forwardStartTime: number; forwardFinishTime: number; loading: boolean; result?: ManualTrackerCutResult; error?: string } | null>(null);
   const scannerLastScannedAtRef = useRef<number | null>(null);
@@ -2111,11 +2229,16 @@ function Workspace() {
               const bars = loadedBarsBySymbol[candidate.symbol] ?? [];
               if (active) setScannerAnalysisProgress({ completed: completedCombined.length, total: savedUniverse.length, phase: 'BACK/FWD', currentSymbol: candidate.symbol, completedSymbols: [...completedCombined] });
               const nearestIndex = (time: number) => bars.reduce((best, bar, index) => Math.abs(Number(bar.time) - time) < Math.abs(Number(bars[best]?.time ?? Infinity) - time) ? index : best, 0);
-              if (bars.length >= MANUAL_FORWARD_TOTAL_BARS && requestedWindow.startTime > 0 && requestedWindow.finishTime > requestedWindow.startTime && requestedWindow.forwardStartTime === requestedWindow.finishTime && requestedWindow.forwardFinishTime >= requestedWindow.forwardStartTime) {
+              if (bars.length > manualTrackerEffectivePeriod && requestedWindow.startTime > 0 && requestedWindow.finishTime > requestedWindow.startTime && requestedWindow.forwardStartTime === requestedWindow.finishTime && requestedWindow.forwardFinishTime >= requestedWindow.forwardStartTime) {
                 const startIndex = nearestIndex(requestedWindow.startTime);
                 const finishIndex = nearestIndex(requestedWindow.finishTime);
                 const forwardStartIndex = nearestIndex(requestedWindow.forwardStartTime);
                 const forwardFinishIndex = nearestIndex(requestedWindow.forwardFinishTime);
+                if (finishIndex - startIndex < manualForwardMinimumSegmentBars(manualTrackerEffectivePeriod)) {
+                  completedCombined.push(candidate.symbol);
+                  if (active) setScannerAnalysisProgress({ completed: completedCombined.length, total: savedUniverse.length, phase: 'BACK/FWD', currentSymbol: undefined, completedSymbols: [...completedCombined] });
+                  continue;
+                }
                 const markersAvailable = [
                   [startIndex, requestedWindow.startTime],
                   [finishIndex, requestedWindow.finishTime],
@@ -3307,49 +3430,6 @@ function Workspace() {
     return <><g className="session-indicator">{events.map((event, index) => <g key={`${event.label}-${event.x}-${index}`}><line x1={event.x} y1="0" x2={event.x} y2={stageSize.height} stroke={event.color} className="session-line" /><text x={event.x + 4} y="18" fill={event.color} className="session-label"><tspan x={event.x + 4} dy="0">{event.label}</tspan><tspan x={event.x + 4} dy="26">{event.date}</tspan></text></g>)}</g>{renderChartEventMarkers('entry')}</>;
   }
 
-  function renderManualForwardCutIndicator() {
-    if (!showManualTracker || broker !== 'binance' || replayState.active || manualForwardClosedBars.length < MANUAL_FORWARD_TOTAL_BARS || !chartRef.current || !manualForwardStartTime || !manualForwardCutTime || !manualForwardTestStartTime || !manualForwardTestFinishTime) return null;
-    const chart = chartRef.current;
-    const startX = chart.timeScale().timeToCoordinate(manualForwardStartTime as UTCTimestamp);
-    const finishBackX = chart.timeScale().timeToCoordinate(manualForwardCutTime as UTCTimestamp);
-    const startForwardX = chart.timeScale().timeToCoordinate(manualForwardTestStartTime as UTCTimestamp);
-    const finishForwardX = chart.timeScale().timeToCoordinate(manualForwardTestFinishTime as UTCTimestamp);
-    if (startX == null || finishBackX == null || startForwardX == null || finishForwardX == null) return null;
-    const spacing = Math.max(1, Number(chart.timeScale().options().barSpacing) || 5);
-    const startBack = Number(startX);
-    const finishBack = Number(finishBackX);
-    const startForward = Number(startForwardX);
-    const finishForward = Number(finishForwardX);
-    const calibrationLeft = Math.max(0, Math.min(stageSize.width, startBack));
-    const calibrationRight = Math.max(calibrationLeft, Math.min(stageSize.width, finishBack));
-    const forwardLeft = Math.max(0, Math.min(stageSize.width, startForward));
-    const forwardRight = Math.max(forwardLeft, Math.min(stageSize.width, finishForward + (Math.abs(finishForward - startForward) < 1 ? 0 : spacing / 2)));
-    const labelX = (x: number, width: number) => Math.max(4, Math.min(stageSize.width - width - 4, x + 7));
-    const startLabelX = labelX(startBack, 110);
-    const finishBackLabelX = labelX(finishBack, 116);
-    const startForwardLabelX = labelX(startForward, 112);
-    const finishForwardLabelX = labelX(finishForward, 116);
-    return <g className="manual-forward-cut-indicator">
-      <rect x={calibrationLeft} y="0" width={Math.max(0, calibrationRight - calibrationLeft)} height={stageSize.height} className="manual-forward-snapshot-highlight" />
-      <rect x={forwardLeft} y="0" width={Math.max(0, forwardRight - forwardLeft)} height={stageSize.height} className="manual-forward-window-highlight" />
-      <line x1={startBack} y1="0" x2={startBack} y2={stageSize.height} className="manual-forward-start-line" pointerEvents="none" />
-      <line x1={startBack} y1="0" x2={startBack} y2={stageSize.height} className="manual-forward-cut-handle manual-forward-start-handle" data-cut-handle="start" style={{ pointerEvents: 'stroke', cursor: 'ew-resize' }} onPointerDown={startManualForwardCutDrag} onDoubleClick={() => setManualForwardStartBySymbol(current => { const next = { ...current }; delete next[symbol]; return next; })} />
-      <line x1={finishBack} y1="0" x2={finishBack} y2={stageSize.height} className="manual-forward-cut-line" pointerEvents="none" />
-      <line x1={finishBack} y1="0" x2={finishBack} y2={stageSize.height} className="manual-forward-cut-handle manual-forward-finish-handle" data-cut-handle="boundary" style={{ pointerEvents: 'stroke', cursor: 'ew-resize' }} onPointerDown={startManualForwardCutDrag} onDoubleClick={() => setManualForwardBoundaryBySymbol(current => { const next = { ...current }; delete next[symbol]; return next; })} />
-      <line x1={startForward} y1="0" x2={startForward} y2={stageSize.height} className="manual-forward-forward-start-line" pointerEvents="none" />
-      <line x1={finishForward} y1="0" x2={finishForward} y2={stageSize.height} className="manual-forward-forward-finish-line" pointerEvents="none" />
-      <line x1={finishForward} y1="0" x2={finishForward} y2={stageSize.height} className="manual-forward-cut-handle manual-forward-forward-finish-handle" pointerEvents="none" />
-      <rect x={startLabelX} y="38" width="110" height="19" rx="4" className="manual-forward-start-label-bg" pointerEvents="none" />
-      <text x={startLabelX + 6} y="51" className="manual-forward-start-label" pointerEvents="none">START · BACK</text>
-      <rect x={finishBackLabelX} y="61" width="116" height="19" rx="4" className="manual-forward-cut-label-bg" pointerEvents="none" />
-      <text x={finishBackLabelX + 6} y="74" className="manual-forward-cut-label" pointerEvents="none">FINISH · BACK</text>
-      <rect x={startForwardLabelX} y="84" width="112" height="19" rx="4" className="manual-forward-forward-start-label-bg" pointerEvents="none" />
-      <text x={startForwardLabelX + 6} y="97" className="manual-forward-forward-start-label" pointerEvents="none">START · FWD.</text>
-      <rect x={finishForwardLabelX} y="107" width="116" height="19" rx="4" className="manual-forward-forward-finish-label-bg" pointerEvents="none" />
-      <text x={finishForwardLabelX + 6} y="120" className="manual-forward-forward-finish-label" pointerEvents="none">FINISH · FWD.</text>
-    </g>;
-  }
-
   function renderPriceIndicators(canvas: ChartCanvas) {
     void viewportRevision;
     const chart = canvas === 'entry' ? chartRef.current : overviewChartRef.current;
@@ -4430,7 +4510,8 @@ function Workspace() {
   }, [showManualTracker, broker, symbol, trackerRevision, replayState.active]);
   const manualForwardMinimumStartIndex = Math.max(0, manualForwardClosedBars.length - MANUAL_FORWARD_TOTAL_BARS);
   const lastManualForwardIndex = Math.max(0, manualForwardClosedBars.length - 1);
-  const maximumManualForwardStartIndex = Math.max(manualForwardMinimumStartIndex, lastManualForwardIndex - MANUAL_FORWARD_MIN_SEGMENT_BARS);
+  const manualForwardMinSegmentBars = manualForwardMinimumSegmentBars(manualTrackerEffectivePeriod);
+  const maximumManualForwardStartIndex = Math.max(manualForwardMinimumStartIndex, lastManualForwardIndex - manualForwardMinSegmentBars);
   const defaultManualForwardStartIndex = Math.max(manualForwardMinimumStartIndex, lastManualForwardIndex - MANUAL_FORWARD_SNAPSHOT_BARS);
   const storedManualForwardStartTime = manualForwardStartBySymbol[symbol] ?? Number(manualForwardClosedBars[defaultManualForwardStartIndex]?.time ?? 0);
   const nearestManualForwardStartIndex = manualForwardClosedBars.reduce((bestIndex, bar, index) =>
@@ -4442,23 +4523,14 @@ function Workspace() {
   const nearestManualForwardBoundaryIndex = manualForwardClosedBars.reduce((bestIndex, bar, index) =>
     Math.abs(Number(bar.time) - storedManualForwardBoundaryTime) < Math.abs(Number(manualForwardClosedBars[bestIndex]?.time ?? Infinity) - storedManualForwardBoundaryTime) ? index : bestIndex,
   0);
-  const committedManualForwardCutIndex = Math.max(Math.min(lastManualForwardIndex, manualForwardStartIndex + MANUAL_FORWARD_MIN_SEGMENT_BARS), Math.min(lastManualForwardIndex, nearestManualForwardBoundaryIndex));
+  const committedManualForwardCutIndex = Math.max(Math.min(lastManualForwardIndex, manualForwardStartIndex + manualForwardMinSegmentBars), Math.min(lastManualForwardIndex, nearestManualForwardBoundaryIndex));
   const committedManualForwardCutTime = Number(manualForwardClosedBars[committedManualForwardCutIndex]?.time ?? 0);
   const committedManualForwardTestStartIndex = committedManualForwardCutIndex;
   const committedManualForwardTestFinishIndex = lastManualForwardIndex;
   const committedManualForwardTestStartTime = Number(manualForwardClosedBars[committedManualForwardTestStartIndex]?.time ?? 0);
   const committedManualForwardTestFinishTime = Number(manualForwardClosedBars[committedManualForwardTestFinishIndex]?.time ?? 0);
-  const draggedMarkerIndex = manualForwardCutDrag?.symbol === symbol
-    ? manualForwardClosedBars.findIndex(bar => Number(bar.time) === manualForwardCutDrag.time)
-    : -1;
-  const visualManualForwardStartIndex = manualForwardCutDrag?.symbol === symbol && manualForwardCutDrag.handle === 'start'
-    ? Math.max(manualForwardMinimumStartIndex, Math.min(committedManualForwardCutIndex - MANUAL_FORWARD_MIN_SEGMENT_BARS, draggedMarkerIndex))
-    : manualForwardStartIndex;
-  const visualManualForwardCutIndex = manualForwardCutDrag?.symbol === symbol && manualForwardCutDrag.handle === 'boundary'
-    ? Math.max(visualManualForwardStartIndex + MANUAL_FORWARD_MIN_SEGMENT_BARS, Math.min(lastManualForwardIndex, draggedMarkerIndex))
-    : committedManualForwardCutIndex;
-  const manualForwardStartTime = Number(manualForwardClosedBars[visualManualForwardStartIndex]?.time ?? committedManualForwardStartTime);
-  const manualForwardCutTime = Number(manualForwardClosedBars[visualManualForwardCutIndex]?.time ?? committedManualForwardCutTime);
+  const manualForwardStartTime = committedManualForwardStartTime;
+  const manualForwardCutTime = committedManualForwardCutTime;
   const manualForwardTestStartTime = manualForwardCutTime;
   const manualForwardTestFinishTime = committedManualForwardTestFinishTime;
   const manualForwardBackHours = Math.max(0, (manualForwardCutTime - manualForwardStartTime) / 3600);
@@ -4472,7 +4544,7 @@ function Workspace() {
   }, [manualForwardBoundaryBySymbol]);
 
   useEffect(() => {
-    if (!showManualTracker || broker !== 'binance' || !symbolHistoryReady || replayState.active || manualForwardClosedBars.length < MANUAL_FORWARD_TOTAL_BARS || !committedManualForwardStartTime || !committedManualForwardCutTime || !committedManualForwardTestStartTime || !committedManualForwardTestFinishTime) {
+    if (!showManualTracker || broker !== 'binance' || !symbolHistoryReady || replayState.active || manualForwardClosedBars.length <= manualTrackerEffectivePeriod || !committedManualForwardStartTime || !committedManualForwardCutTime || !committedManualForwardTestStartTime || !committedManualForwardTestFinishTime) {
       setManualForwardCutStudy(null);
       return;
     }
@@ -4481,12 +4553,13 @@ function Workspace() {
     const startIndex = manualForwardClosedBars.findIndex(bar => Number(bar.time) === committedManualForwardStartTime);
     const forwardStartIndex = committedManualForwardTestStartIndex;
     const forwardEndIndex = committedManualForwardTestFinishIndex;
-    if (startIndex < 0 || cutIndex - startIndex < MANUAL_FORWARD_MIN_SEGMENT_BARS || cutIndex >= manualForwardClosedBars.length || forwardStartIndex !== cutIndex || forwardEndIndex !== manualForwardClosedBars.length - 1 || forwardEndIndex < forwardStartIndex) {
+    if (startIndex < 0 || cutIndex - startIndex < manualForwardMinSegmentBars || cutIndex >= manualForwardClosedBars.length || forwardStartIndex !== cutIndex || forwardEndIndex !== manualForwardClosedBars.length - 1 || forwardEndIndex < forwardStartIndex) {
       setManualForwardCutStudy(null);
       return;
     }
     let active = true;
-    setManualForwardCutStudy({ symbol, startTime: committedManualForwardStartTime, cutTime, forwardStartTime: committedManualForwardTestStartTime, forwardFinishTime: committedManualForwardTestFinishTime, loading: true });
+    const lastResultForSymbol = manualForwardCutStudy?.symbol === symbol ? manualForwardCutStudy.result : undefined;
+    setManualForwardCutStudy({ symbol, startTime: committedManualForwardStartTime, cutTime, forwardStartTime: committedManualForwardTestStartTime, forwardFinishTime: committedManualForwardTestFinishTime, loading: true, result: lastResultForSymbol });
     const fitKey = [symbol, committedManualForwardStartTime, cutTime, manualTrackerEffectivePeriod, manualTrackerStopPercent, manualTrackerLeverage].join(':');
     const cachedFit = manualForwardFitRef.current?.key === fitKey ? manualForwardFitRef.current : null;
     void analyzeManualTrackerForwardAtCut(
@@ -4506,70 +4579,30 @@ function Workspace() {
         setManualForwardCutStudy({ symbol, startTime: committedManualForwardStartTime, cutTime, forwardStartTime: committedManualForwardTestStartTime, forwardFinishTime: committedManualForwardTestFinishTime, loading: false, result });
       }
     }).catch(error => {
-      if (active) setManualForwardCutStudy({ symbol, startTime: committedManualForwardStartTime, cutTime, forwardStartTime: committedManualForwardTestStartTime, forwardFinishTime: committedManualForwardTestFinishTime, loading: false, error: error instanceof Error ? error.message : 'No se pudo calcular el forward.' });
+      if (active) setManualForwardCutStudy({ symbol, startTime: committedManualForwardStartTime, cutTime, forwardStartTime: committedManualForwardTestStartTime, forwardFinishTime: committedManualForwardTestFinishTime, loading: false, result: lastResultForSymbol, error: error instanceof Error ? error.message : 'No se pudo calcular el forward.' });
     });
     return () => { active = false; };
-  }, [showManualTracker, broker, symbolHistoryReady, symbol, replayState.active, manualForwardClosedBars, manualForwardStartIndex, committedManualForwardStartTime, committedManualForwardCutTime, committedManualForwardTestStartIndex, committedManualForwardTestStartTime, committedManualForwardTestFinishIndex, committedManualForwardTestFinishTime, manualTrackerEffectivePeriod, manualTrackerStopPercent, manualTrackerLeverage]);
+  }, [showManualTracker, broker, symbolHistoryReady, symbol, replayState.active, manualForwardClosedBars, manualForwardStartIndex, committedManualForwardStartTime, committedManualForwardCutTime, committedManualForwardTestStartIndex, committedManualForwardTestStartTime, committedManualForwardTestFinishIndex, committedManualForwardTestFinishTime, manualTrackerEffectivePeriod, manualForwardMinSegmentBars, manualTrackerStopPercent, manualTrackerLeverage]);
 
-  function manualForwardCutIndexAtPointer(event: PointerEvent<HTMLElement>, handle: 'start' | 'boundary' = manualForwardCutDrag?.handle ?? 'start') {
+  function manualForwardIndexAtClientX(clientX: number) {
     const bounds = chartStage.current?.getBoundingClientRect();
     const chart = chartRef.current;
     if (!bounds || !chart || manualForwardClosedBars.length === 0) return null;
-    const logical = chart.timeScale().coordinateToLogical(event.clientX - bounds.left);
-    if (logical === null || logical === undefined || !Number.isFinite(Number(logical))) return null;
-    const pointerIndex = Math.round(Number(logical));
-    const minimum = handle === 'start' ? manualForwardMinimumStartIndex : manualForwardStartIndex + MANUAL_FORWARD_MIN_SEGMENT_BARS;
-    const maximum = handle === 'start' ? committedManualForwardCutIndex - MANUAL_FORWARD_MIN_SEGMENT_BARS : lastManualForwardIndex;
-    const index = Math.max(minimum, Math.min(maximum, pointerIndex));
-    const bar = manualForwardClosedBars[index];
-    return bar ? { index, time: Number(bar.time) } : null;
+    const logical = chart.timeScale().coordinateToLogical(clientX - bounds.left);
+    return logical == null || !Number.isFinite(Number(logical)) ? null : Math.round(Number(logical));
   }
 
-  function startManualForwardCutDrag(event: PointerEvent<SVGLineElement>) {
-    if (!showManualTracker || broker !== 'binance' || manualForwardClosedBars.length < MANUAL_FORWARD_TOTAL_BARS) return;
-    event.preventDefault();
-    event.stopPropagation();
-    manualForwardCutDraggingRef.current = true;
-    const handle = event.currentTarget.dataset.cutHandle === 'boundary' ? 'boundary' : 'start';
-    const start = manualForwardCutIndexAtPointer(event as unknown as PointerEvent<HTMLElement>, handle);
-    const time = start?.time ?? (handle === 'start' ? manualForwardStartTime : manualForwardCutTime);
-    setManualForwardCutDrag({ symbol, time, handle });
-    event.currentTarget.setPointerCapture(event.pointerId);
+  function commitManualForwardMarker(marker: ManualForwardCutMarker, time: number) {
+    if (marker === 'start') setManualForwardStartBySymbol(current => ({ ...current, [symbol]: time }));
+    else setManualForwardBoundaryBySymbol(current => ({ ...current, [symbol]: time }));
+    const chart = chartRef.current;
+    const logicalIndex = manualForwardClosedBars.findIndex(bar => Number(bar.time) === time);
+    if (chart && logicalIndex >= 0) chart.timeScale().setVisibleLogicalRange({ from: marker === 'start' ? logicalIndex : manualForwardStartIndex, to: manualForwardClosedBars.length - 1 });
   }
 
-  function moveManualForwardCutDrag(event: PointerEvent<HTMLElement>) {
-    if (!manualForwardCutDraggingRef.current) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const handle = manualForwardCutDrag?.symbol === symbol ? manualForwardCutDrag.handle : 'start';
-    const next = manualForwardCutIndexAtPointer(event, handle);
-    if (next && (manualForwardCutDrag?.symbol !== symbol || manualForwardCutDrag.time !== next.time)) {
-      const now = performance.now();
-      if (now - manualForwardCutLastUiUpdateRef.current < 33) return;
-      manualForwardCutLastUiUpdateRef.current = now;
-      setManualForwardCutDrag({ symbol, time: next.time, handle });
-    }
-  }
-
-  function finishManualForwardCutDrag(event: PointerEvent<HTMLElement>, cancel = false) {
-    if (!manualForwardCutDraggingRef.current) return false;
-    event.preventDefault();
-    event.stopPropagation();
-    const handle = manualForwardCutDrag?.symbol === symbol ? manualForwardCutDrag.handle : 'start';
-    const final = cancel ? null : manualForwardCutIndexAtPointer(event, handle);
-    const requestedTime = final?.time ?? (cancel ? null : manualForwardCutDrag?.symbol === symbol ? manualForwardCutDrag.time : null);
-    const nextTime = requestedTime;
-    manualForwardCutDraggingRef.current = false;
-    if (event.target instanceof Element && event.target.hasPointerCapture?.(event.pointerId)) event.target.releasePointerCapture(event.pointerId);
-    if (nextTime != null) {
-      if (handle === 'start') setManualForwardStartBySymbol(current => ({ ...current, [symbol]: nextTime }));
-      else setManualForwardBoundaryBySymbol(current => ({ ...current, [symbol]: nextTime }));
-      const chart = chartRef.current;
-      const logicalIndex = manualForwardClosedBars.findIndex(bar => Number(bar.time) === nextTime);
-      if (chart && logicalIndex >= 0) chart.timeScale().setVisibleLogicalRange({ from: handle === 'start' ? logicalIndex : manualForwardStartIndex, to: manualForwardClosedBars.length - 1 });
-    }
-    setManualForwardCutDrag(null);
-    return true;
+  function resetManualForwardMarker(marker: ManualForwardCutMarker) {
+    if (marker === 'start') setManualForwardStartBySymbol(current => { const next = { ...current }; delete next[symbol]; return next; });
+    else setManualForwardBoundaryBySymbol(current => { const next = { ...current }; delete next[symbol]; return next; });
   }
 
   useEffect(() => {
@@ -4699,7 +4732,7 @@ function Workspace() {
   const activeTrackerMark = broker === 'binance'
     ? binanceLivePriceRef.current?.symbol === symbol && Date.now() - binanceLivePriceRef.current.receivedAt <= 5_000 ? binanceLivePriceRef.current : null
     : latestActiveTrackerBar ? { time: latestActiveTrackerBar.time, price: latestActiveTrackerBar.close } : null;
-  const currentManualForwardCutStudy = manualForwardCutStudy?.symbol === symbol && manualForwardCutStudy.startTime === committedManualForwardStartTime && manualForwardCutStudy.cutTime === committedManualForwardCutTime && manualForwardCutStudy.forwardStartTime === committedManualForwardTestStartTime && manualForwardCutStudy.forwardFinishTime === committedManualForwardTestFinishTime ? manualForwardCutStudy : null;
+  const currentManualForwardCutStudy = manualForwardCutStudy?.symbol === symbol ? manualForwardCutStudy : null;
   const currentManualForwardCutResult = currentManualForwardCutStudy?.result;
   const selectedManualCombinedScan = manualCombinedScanResultsBySymbol[symbol] ?? null;
   const hasSelectedManualScan = selectedManualCombinedScan !== null;
@@ -4868,9 +4901,9 @@ function Workspace() {
   });
   const trackerLayerDrawings = [...backtestVisualDrawings, ...manualTrackerDrawings, ...calibrationStudyDrawings, ...forwardStudyDrawings];
   const renderOhlcOverlay = (hover: OhlcHover | null) => hover ? <div className="chart-ohlc-overlay" aria-label="Datos OHLC de la vela seleccionada"><span className="chart-ohlc-time">{chartTimeLabel(hover.time, timezone, true)}</span><span>O <b>{formatPaperPrice(hover.open)}</b></span><span>H <b className="chart-ohlc-high">{formatPaperPrice(hover.high)}</b></span><span>L <b className="chart-ohlc-low">{formatPaperPrice(hover.low)}</b></span><span>C <b>{formatPaperPrice(hover.close)}</b></span></div> : null;
-  const chartStageView = <div ref={chartStage} className={`chart-stage ${tool ? 'drawing-mode' : ''}`} onPointerDownCapture={startDrawing} onPointerMoveCapture={event => manualForwardCutDraggingRef.current ? moveManualForwardCutDrag(event) : updateDrawing(event)} onPointerUpCapture={event => { if (!finishManualForwardCutDrag(event)) finishDrawingAndCapture(event, 'entry'); }} onPointerCancelCapture={event => { if (!finishManualForwardCutDrag(event, true)) { setDrawingStart(null); setDrawingEnd(null); setMoveStart(null); panStartRef.current = null; setResizeStart(null); setLassoStart(null); setLassoEnd(null); } }}><div className="chart-viewport-snapshot" aria-label="Snapshot del viewport de entrada">X {entryViewportSnapshot.bars} · Futuro {entryViewportSnapshot.futureBars} · Y− {entryViewportSnapshot.yBelow}% · Y+ {entryViewportSnapshot.yAbove}%</div>
+  const chartStageView = <div ref={chartStage} className={`chart-stage ${tool ? 'drawing-mode' : ''}`} onPointerDownCapture={startDrawing} onPointerMoveCapture={updateDrawing} onPointerUpCapture={event => { if (!(event.target as Element).closest('.manual-forward-cut-handle')) finishDrawingAndCapture(event, 'entry'); }} onPointerCancelCapture={event => { if ((event.target as Element).closest('.manual-forward-cut-handle')) return; setDrawingStart(null); setDrawingEnd(null); setMoveStart(null); panStartRef.current = null; setResizeStart(null); setLassoStart(null); setLassoEnd(null); }}><div className="chart-viewport-snapshot" aria-label="Snapshot del viewport de entrada">X {entryViewportSnapshot.bars} · Futuro {entryViewportSnapshot.futureBars} · Y− {entryViewportSnapshot.yBelow}% · Y+ {entryViewportSnapshot.yAbove}%</div>
     {pendingBinanceTp && <div className="binance-tp-confirm" role="status"><span>Nuevo TP {pendingBinanceTp.symbol}: {formatPaperPrice(pendingBinanceTp.price)}</span><button type="button" onClick={() => void confirmBinanceTakeProfit()}>Confirmar TP</button><button type="button" onClick={() => { pendingBinanceTpRef.current = null; setPendingBinanceTp(null); }} aria-label="Cancelar cambio de TP">Cancelar</button></div>}{renderOhlcOverlay(entryOhlcHover)}
-    <div ref={chartContainer} className="candlestick-chart" /><svg className="drawing-overlay" viewBox={`0 0 ${stageSize.width} ${stageSize.height}`} preserveAspectRatio="none" aria-hidden="true">{renderSessionIndicator()}{renderInterestMarkers()}{renderPriceLineHitAreas('entry')}{[...drawings, ...productionDrawings, ...trackerLayerDrawings].map((drawing, index) => (!drawing.paper || !drawing.closed || drawing.id === visibleClosedId) && (!drawing.paper || !drawing.symbol || drawing.symbol === symbol) && (drawing.chart !== 'context' || drawing.paper) ? renderDrawing(drawing, index, 'entry') : null)}{tool && tool !== 'pan' && drawingStart && drawingEnd && drawingCanvas === 'entry' && renderDrawing({ type: tool, chart: 'entry', start: drawingStart, end: drawingEnd }, 'preview', 'entry')}{lassoStart && lassoEnd && drawingCanvas === 'entry' && <rect x={Math.min(lassoStart.x, lassoEnd.x)} y={Math.min(lassoStart.y, lassoEnd.y)} width={Math.abs(lassoStart.x - lassoEnd.x)} height={Math.abs(lassoStart.y - lassoEnd.y)} className="selection-lasso" />}{renderManualForwardCutIndicator()}</svg><div className="chart-bottom-controls"><span className="timezone-icon" aria-hidden="true">◷</span><select className="timezone-select" value={timezone} onChange={event => setTimezone(event.target.value)} aria-label="Zona horaria">{TIMEZONES.map(([label, value]) => <option key={value} value={value}>{label}</option>)}</select></div>
+    <div ref={chartContainer} className="candlestick-chart" /><svg className="drawing-overlay" viewBox={`0 0 ${stageSize.width} ${stageSize.height}`} preserveAspectRatio="none">{renderSessionIndicator()}{renderInterestMarkers()}{renderPriceLineHitAreas('entry')}{[...drawings, ...productionDrawings, ...trackerLayerDrawings].map((drawing, index) => (!drawing.paper || !drawing.closed || drawing.id === visibleClosedId) && (!drawing.paper || !drawing.symbol || drawing.symbol === symbol) && (drawing.chart !== 'context' || drawing.paper) ? renderDrawing(drawing, index, 'entry') : null)}{tool && tool !== 'pan' && drawingStart && drawingEnd && drawingCanvas === 'entry' && renderDrawing({ type: tool, chart: 'entry', start: drawingStart, end: drawingEnd }, 'preview', 'entry')}{lassoStart && lassoEnd && drawingCanvas === 'entry' && <rect x={Math.min(lassoStart.x, lassoEnd.x)} y={Math.min(lassoStart.y, lassoEnd.y)} width={Math.abs(lassoStart.x - lassoEnd.x)} height={Math.abs(lassoStart.y - lassoEnd.y)} className="selection-lasso" />}{showManualTracker && broker === 'binance' && !replayState.active && manualForwardClosedBars.length > manualTrackerEffectivePeriod && <ManualForwardCutIndicator bars={manualForwardClosedBars} startIndex={manualForwardStartIndex} cutIndex={committedManualForwardCutIndex} lastIndex={lastManualForwardIndex} minimumStartIndex={manualForwardMinimumStartIndex} minimumSegmentBars={manualForwardMinSegmentBars} width={stageSize.width} height={stageSize.height} barSpacing={Number(chartRef.current?.timeScale().options().barSpacing) || 5} indexAtClientX={manualForwardIndexAtClientX} timeToCoordinate={time => { const x = chartRef.current?.timeScale().timeToCoordinate(time as UTCTimestamp); return x == null ? null : Number(x); }} onCommit={commitManualForwardMarker} onReset={resetManualForwardMarker} />}</svg><div className="chart-bottom-controls"><span className="timezone-icon" aria-hidden="true">◷</span><select className="timezone-select" value={timezone} onChange={event => setTimezone(event.target.value)} aria-label="Zona horaria">{TIMEZONES.map(([label, value]) => <option key={value} value={value}>{label}</option>)}</select></div>
     <div className="floating-order-buttons" aria-label="Abrir operación simulada"><button className="open-long-button" disabled={!paperReady || (broker === 'binance' && scannerTargetPercent == null)} onClick={() => void openSimulatedPosition('long')}>▲ <span>Abrir Long</span><small>{binancePreview.find(preview => preview.side === 'LONG') ? `SL -${binanceStopPercent.toFixed(2)}% · TP +${binancePreview.find(preview => preview.side === 'LONG')!.targetPercent.toFixed(2)}% · N ${binancePreview.find(preview => preview.side === 'LONG')!.notional.toFixed(2)} · M ${binancePreview.find(preview => preview.side === 'LONG')!.margin.toFixed(4)} · ${binancePreview.find(preview => preview.side === 'LONG')!.leverage}x` : labRecommendations ? `${labRecommendations.long.label} · R:R ${labRecommendations.long.rr.toFixed(2)}:1` : 'Calculando recomendación…'}</small></button><button className="open-short-button" disabled={!paperReady || (broker === 'binance' && scannerTargetPercent == null)} onClick={() => void openSimulatedPosition('short')}>▼ <span>Abrir Short</span><small>{binancePreview.find(preview => preview.side === 'SHORT') ? `SL -${binanceStopPercent.toFixed(2)}% · TP +${binancePreview.find(preview => preview.side === 'SHORT')!.targetPercent.toFixed(2)}% · N ${binancePreview.find(preview => preview.side === 'SHORT')!.notional.toFixed(2)} · M ${binancePreview.find(preview => preview.side === 'SHORT')!.margin.toFixed(4)} · ${binancePreview.find(preview => preview.side === 'SHORT')!.leverage}x` : labRecommendations ? `${labRecommendations.short.label} · R:R ${labRecommendations.short.rr.toFixed(2)}:1` : 'Calculando recomendación…'}</small></button></div>
   </div>;
 
@@ -5317,8 +5350,8 @@ function Workspace() {
   const manualCombinedBackHours = manualCombinedRows[0] ? (manualCombinedRows[0].cutTime - manualCombinedRows[0].startTime) / 3600 : null;
   const manualCombinedForwardHours = manualCombinedRows[0] ? (manualCombinedRows[0].forwardEndTime - manualCombinedRows[0].forwardStartTime) / 3600 : null;
   const manualTrackerForwardPanel = showManualTracker && manualCombinedRows.length ? <section className="manual-forward-panel" aria-label="Resultados combinados de optimización y forward">
-    <header className="manual-forward-heading"><strong>SCAN TP · BACK {manualCombinedBackHours?.toFixed(1) ?? '—'}H + FORWARD {manualCombinedForwardHours?.toFixed(1) ?? '—'}H</strong><small>El TP se optimiza únicamente en Back; Forward evalúa las señales con balance reiniciado a 100 USDT. La línea compartida Finish Back / Start Forward separa ambos tramos y recalcula sus resultados al soltarla.</small></header>
-    <div className="manual-forward-summary"><article><small>PNL BACK · {manualCombinedRows.length} SÍMBOLOS</small><strong className={manualCombinedTotalBackPnl >= 0 ? 'forward-positive' : 'forward-negative'}>{manualCombinedTotalBackPnl >= 0 ? '+' : ''}{manualCombinedTotalBackPnl.toFixed(2)} USDT</strong><em>Mismo resultado que los chips del scan</em></article><article><small>BACK + FORWARD POR SÍMBOLO</small><strong>{manualCombinedBackHours == null || manualCombinedForwardHours == null ? '—' : `${manualCombinedBackHours.toFixed(1)}h + ${manualCombinedForwardHours.toFixed(1)}h`}</strong><em>Ventanas seleccionadas en el gráfico</em></article></div>
+    <header className="manual-forward-heading"><strong>SCAN TP · BACK {manualCombinedBackHours == null ? '—' : formatManualStudyDuration(manualCombinedBackHours)} + FORWARD {manualCombinedForwardHours == null ? '—' : formatManualStudyDuration(manualCombinedForwardHours)}</strong><small>El TP se optimiza únicamente en Back; Forward evalúa las señales con balance reiniciado a 100 USDT. La línea compartida Finish Back / Start Forward separa ambos tramos y recalcula sus resultados al soltarla.</small></header>
+    <div className="manual-forward-summary"><article><small>PNL BACK · {manualCombinedRows.length} SÍMBOLOS</small><strong className={manualCombinedTotalBackPnl >= 0 ? 'forward-positive' : 'forward-negative'}>{manualCombinedTotalBackPnl >= 0 ? '+' : ''}{manualCombinedTotalBackPnl.toFixed(2)} USDT</strong><em>Mismo resultado que los chips del scan</em></article><article><small>BACK + FORWARD POR SÍMBOLO</small><strong>{manualCombinedBackHours == null || manualCombinedForwardHours == null ? '—' : `${formatManualStudyDuration(manualCombinedBackHours)} + ${formatManualStudyDuration(manualCombinedForwardHours)}`}</strong><em>Ventanas seleccionadas en el gráfico</em></article></div>
     <div className="manual-forward-table-scroll"><table className="manual-forward-table"><thead><tr><th>Símbolo</th><th>TP optimizado</th><th>Ops cal. W/L</th><th>PNL cal.</th><th>Balance final Back</th><th>Ops FWD W/L</th><th>PNL forward</th><th>Balance final Forward</th><th>Win rate</th><th>Max DD</th><th>Estado</th></tr></thead><tbody>{manualCombinedRows.map(row => <tr key={row.symbol}><td>{row.symbol}</td><td>{row.targetPercent == null ? '—' : `${row.targetPercent.toFixed(2)}%`}</td><td>{row.calibrationOperations} · {row.calibrationWins}/{row.calibrationLosses}</td><td className={row.calibrationPnl == null ? '' : row.calibrationPnl >= 0 ? 'forward-positive' : 'forward-negative'}>{row.calibrationPnl == null ? '—' : `${row.calibrationPnl >= 0 ? '+' : ''}${row.calibrationPnl.toFixed(2)}`}</td><td>{row.calibrationFinalBalance == null ? '—' : `${row.calibrationFinalBalance.toFixed(2)} USDT`}</td><td>{row.forwardOperations} · {row.forwardWins}/{row.forwardLosses}</td><td className={row.forwardPnl == null ? '' : row.forwardPnl >= 0 ? 'forward-positive' : 'forward-negative'}>{row.forwardPnl == null ? '—' : `${row.forwardPnl >= 0 ? '+' : ''}${row.forwardPnl.toFixed(2)}`}</td><td>{row.forwardFinalBalance == null ? '—' : `${row.forwardFinalBalance.toFixed(2)} USDT`}</td><td>{row.forwardOperations ? `${row.forwardWinRate.toFixed(1)}%` : '—'}</td><td>{row.forwardMaxDrawdownPercent == null ? '—' : `${row.forwardMaxDrawdownPercent.toFixed(2)}%`}</td><td>{row.status === 'READY' ? 'LISTO' : row.status === 'NO_CALIBRATION_OPERATIONS' ? 'SIN OPS CAL.' : row.status === 'NO_FORWARD_OPERATIONS' ? 'SIN OPS FWD.' : 'FALTA HISTORIAL'}</td></tr>)}</tbody></table></div>
   </section> : null;
   const selectedManualBackScan = manualCombinedScanResultsBySymbol[symbol] ?? null;
@@ -5329,7 +5362,7 @@ function Workspace() {
   const manualControlWins = selectedManualBackScan?.calibrationWins ?? manualTrackerWins;
   const manualControlLosses = selectedManualBackScan?.calibrationLosses ?? manualTrackerLosses;
   const manualTrackerControlCard = showManualTracker ? <section className="manual-tracker-control-card" aria-label={`Parámetros y resultado del Tracker Manual para ${symbol}`}>
-    <header><span>TRACKER MANUAL · {symbol}</span><small>BACK {manualForwardBackHours.toFixed(1)}H · FORWARD {manualForwardEvaluationHours.toFixed(1)}H · INICIAL 100 USDT</small></header>
+    <header><span>TRACKER MANUAL · {symbol}</span><small>BACK {formatManualStudyDuration(manualForwardBackHours)} · FORWARD {formatManualStudyDuration(manualForwardEvaluationHours)} · INICIAL 100 USDT</small></header>
     <div className="manual-tracker-control-grid">
       <article className="manual-control-tile manual-control-tp"><small>TP OBJETIVO</small><div className="manual-target-control"><button type="button" aria-label="Bajar TP en 0.05 puntos porcentuales" title="Bajar TP 0.05%" disabled={manualTrackerTargetPercent <= .05} onClick={() => stepManualTrackerTarget(-1)}>−</button><input className="manual-target-input" type="number" aria-label="TP del Tracker Manual en porcentaje" title="Escribe el TP manualmente (0.05% a 20%)" min="0.05" max="20" step="0.01" value={manualTrackerTargetDraft} onChange={event => setManualTrackerTargetDraft(event.target.value)} onBlur={commitManualTrackerTarget} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /><span className="manual-target-percent">%</span><button type="button" aria-label="Subir TP en 0.05 puntos porcentuales" title="Subir TP 0.05%" disabled={manualTrackerTargetPercent >= 20} onClick={() => stepManualTrackerTarget(1)}>+</button><button type="button" className="manual-optimal-tp-button" aria-label={`Restablecer TP óptimo para ${symbol}`} title={manualTrackerOptimalTargetsBySymbol[symbol] == null ? 'Ejecuta SCAN TP + FORWARD para guardar el TP optimizado de este símbolo' : `Restaurar TP óptimo de ${symbol}: ${manualTrackerOptimalTargetsBySymbol[symbol].toFixed(2)}%`} disabled={manualTrackerOptimalTargetsBySymbol[symbol] == null} onClick={restoreManualTrackerOptimalTarget}>↺</button></div></article>
       <article className="manual-control-tile manual-control-sl"><small>SL FIJO · %</small><div className="manual-target-control manual-stop-control"><button type="button" aria-label="Bajar SL en 0.05 puntos porcentuales" title="Bajar SL 0.05%" disabled={manualTrackerStopPercent <= .05} onClick={() => stepManualTrackerStop(-1)}>−</button><input className="manual-stop-input" type="number" aria-label="SL fijo del Tracker Manual en porcentaje" title="Escribe el SL fijo (0.05% a 20%)" min="0.05" max="20" step="0.01" value={manualTrackerStopDraft} onChange={event => setManualTrackerStopDraft(event.target.value)} onBlur={commitManualTrackerStop} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /><span className="manual-stop-percent">%</span><button type="button" aria-label="Subir SL en 0.05 puntos porcentuales" title="Subir SL 0.05%" disabled={manualTrackerStopPercent >= 20} onClick={() => stepManualTrackerStop(1)}>+</button></div></article>
@@ -5341,37 +5374,35 @@ function Workspace() {
     </div>
     <div className="manual-tracker-summary-row" aria-label="Resultados del Scan Back, símbolo y Forward">
       <article className={`manual-control-tile manual-control-scanner-sum ${manualScannerChipProfit.value > 0 ? 'profit-positive' : manualScannerChipProfit.value < 0 ? 'profit-negative' : ''}`} title={`Suma de resultados del Tracker Manual en ${manualScannerChipProfit.count} símbolos; se recalcula con TP, SL y N actuales`}><small>SUMA TRACKER MANUAL · TODOS</small><strong>{manualScannerChipProfit.count ? `${manualScannerChipProfit.value >= 0 ? '+' : ''}${manualScannerChipProfit.value.toFixed(2)} USDT` : '—'}</strong><em>{manualScannerChipProfit.count}/{activeMarketSymbols.length} símbolos calculados</em></article>
-      <article className={`manual-control-tile manual-control-scanner-result ${selectedSymbolScannerBack == null ? '' : selectedSymbolScannerBack >= 0 ? 'profit-positive' : 'profit-negative'}`} title="PNL Back del símbolo, el mismo que aparece en su chip de scanner"><small>SCAN BACK · {selectedManualBackScan ? `${((selectedManualBackScan.cutTime - selectedManualBackScan.startTime) / 3600).toFixed(1)}H` : `${manualForwardBackHours.toFixed(1)}H`} · {symbol}</small><strong>{selectedSymbolScannerBack == null ? '—' : `${selectedSymbolScannerBack >= 0 ? '+' : ''}${selectedSymbolScannerBack.toFixed(2)} USDT`}</strong><em>{selectedManualBackScan ? 'Mismo resultado que el chip' : 'Ejecuta Scan TP · Back'}</em></article>
-      <article className="manual-control-tile manual-control-result" title={selectedManualBackScan ? `Mismo PNL Back del chip del scanner (${((selectedManualBackScan.cutTime - selectedManualBackScan.startTime) / 3600).toFixed(1)}h).` : `Simulación del Tracker Manual en Back ${manualForwardBackHours.toFixed(1)}h con el TP y N actuales.`}><small>SUMA DEL SÍMBOLO · {symbol}</small><strong className={manualControlPnl >= 0 ? 'tracker-stat-win' : 'tracker-stat-loss'}>{manualControlPnl >= 0 ? '+' : ''}{manualControlPnl.toFixed(4)} USDT</strong><em>Balance {manualControlBalance.toFixed(4)} · {manualControlOperations} ops · {manualControlWins}W/{manualControlLosses}L · {manualControlOperations ? `${(manualControlWins / manualControlOperations * 100).toFixed(1)}% win` : '—'}</em></article>
-      <article className={`manual-control-tile manual-control-scanner-result ${manualCombinedTotalForwardPnl > 0 ? 'profit-positive' : manualCombinedTotalForwardPnl < 0 ? 'profit-negative' : ''}`} title={`Suma del PNL Forward de ${manualCombinedForwardRows.length} símbolos; la ventana Forward actual es de 0h.`}><small>SUMA DEL FORWARD · TODOS</small><strong>{manualCombinedForwardRows.length ? `${manualCombinedTotalForwardPnl >= 0 ? '+' : ''}${manualCombinedTotalForwardPnl.toFixed(2)} USDT` : '—'}</strong><em>{manualCombinedForwardRows.length}/{activeMarketSymbols.length} símbolos · ventana 0h</em></article>
+      <article className={`manual-control-tile manual-control-scanner-result ${selectedSymbolScannerBack == null ? '' : selectedSymbolScannerBack >= 0 ? 'profit-positive' : 'profit-negative'}`} title="PNL Back del símbolo, el mismo que aparece en su chip de scanner"><small>SCAN BACK · {selectedManualBackScan ? formatManualStudyDuration((selectedManualBackScan.cutTime - selectedManualBackScan.startTime) / 3600) : formatManualStudyDuration(manualForwardBackHours)} · {symbol}</small><strong>{selectedSymbolScannerBack == null ? '—' : `${selectedSymbolScannerBack >= 0 ? '+' : ''}${selectedSymbolScannerBack.toFixed(2)} USDT`}</strong><em>{selectedManualBackScan ? 'Mismo resultado que el chip' : 'Ejecuta Scan TP · Back'}</em></article>
+      <article className="manual-control-tile manual-control-result" title={selectedManualBackScan ? `Mismo PNL Back del chip del scanner (${formatManualStudyDuration((selectedManualBackScan.cutTime - selectedManualBackScan.startTime) / 3600)}).` : `Simulación del Tracker Manual en Back ${formatManualStudyDuration(manualForwardBackHours)} con el TP y N actuales.`}><small>SUMA DEL SÍMBOLO · {symbol}</small><strong className={manualControlPnl >= 0 ? 'tracker-stat-win' : 'tracker-stat-loss'}>{manualControlPnl >= 0 ? '+' : ''}{manualControlPnl.toFixed(4)} USDT</strong><em>Balance {manualControlBalance.toFixed(4)} · {manualControlOperations} ops · {manualControlWins}W/{manualControlLosses}L · {manualControlOperations ? `${(manualControlWins / manualControlOperations * 100).toFixed(1)}% win` : '—'}</em></article>
+      <article className={`manual-control-tile manual-control-scanner-result ${manualCombinedTotalForwardPnl > 0 ? 'profit-positive' : manualCombinedTotalForwardPnl < 0 ? 'profit-negative' : ''}`} title={`Suma del PNL Forward de ${manualCombinedForwardRows.length} símbolos; ventana Forward actual ${formatManualStudyDuration(manualForwardEvaluationHours)}.`}><small>SUMA DEL FORWARD · TODOS</small><strong>{manualCombinedForwardRows.length ? `${manualCombinedTotalForwardPnl >= 0 ? '+' : ''}${manualCombinedTotalForwardPnl.toFixed(2)} USDT` : '—'}</strong><em>{manualCombinedForwardRows.length}/{activeMarketSymbols.length} símbolos · ventana {formatManualStudyDuration(manualForwardEvaluationHours)}</em></article>
     </div>
   </section> : null;
   const manualForwardCutStatus = replayState.active
     ? 'Estudio pausado durante Replay.'
-    : manualForwardCutDrag?.symbol === symbol
-      ? `Suelta ${manualForwardCutDrag.handle === 'start' ? 'Start Back' : 'la frontera Back/Forward'} para recalcular ambos tramos. Los resultados confirmados se mantienen mientras arrastras.`
-      : manualForwardClosedBars.length < MANUAL_FORWARD_TOTAL_BARS
-        ? `Se necesitan 16h de velas cerradas; hay ${(manualForwardClosedBars.length / 60).toFixed(1)}h.`
+    : manualForwardClosedBars.length <= manualTrackerEffectivePeriod
+        ? `Se necesitan más de ${manualTrackerEffectivePeriod} velas cerradas de 1 minuto para este Tracker.`
         : currentManualForwardCutStudy?.loading
-          ? `Optimizando TP en Back ${manualForwardBackHours.toFixed(1)}h y recalculando Forward ${manualForwardEvaluationHours.toFixed(1)}h…`
+          ? `Optimizando TP en Back ${formatManualStudyDuration(manualForwardBackHours)} y recalculando Forward ${formatManualStudyDuration(manualForwardEvaluationHours)}…`
           : currentManualForwardCutStudy?.error
             ? currentManualForwardCutStudy.error
             : currentManualForwardCutResult?.status === 'NO_CALIBRATION_OPERATIONS'
               ? 'El tramo Back no contiene operaciones cerradas para optimizar TP.'
               : currentManualForwardCutResult?.status === 'NO_FORWARD_OPERATIONS'
-                ? `Back está listo; Forward tiene ${manualForwardEvaluationHours.toFixed(1)}h y no produjo operaciones cerradas.`
+                ? `Back está listo; Forward tiene ${formatManualStudyDuration(manualForwardEvaluationHours)} y no produjo operaciones cerradas.`
                 : currentManualForwardCutResult?.status === 'READY'
                   ? 'Arrastra Start Back o la frontera Finish Back / Start Forward. Al soltar se recalculan el TP Back y las operaciones Forward.'
                   : 'Esperando velas cerradas del símbolo.';
   const manualForwardCutResultCard = showManualTracker && broker === 'binance' ? <section className="manual-forward-cut-card" aria-label={`Corte forward manual de ${symbol}`}>
-    <header><strong>TP BACK + FORWARD · {symbol}</strong><span>BACK {manualForwardBackHours.toFixed(1)}H · FORWARD {manualForwardEvaluationHours.toFixed(1)}H · START Y FRONTERA ARRASTRABLES</span></header>
+    <header><strong>TP BACK + FORWARD · {symbol}</strong><span>BACK {formatManualStudyDuration(manualForwardBackHours)} · FORWARD {formatManualStudyDuration(manualForwardEvaluationHours)} · START Y FRONTERA ARRASTRABLES</span></header>
     <div className="manual-forward-cut-metrics">
       <article><small>START · BACK</small><b>{manualForwardClosedBars[manualForwardStartIndex] ? chartTimeLabel(manualForwardClosedBars[manualForwardStartIndex].time as UTCTimestamp, timezone, true) : '—'}</b></article>
       <article><small>FINISH · BACK</small><b>{manualForwardCutTime ? chartTimeLabel(manualForwardCutTime as UTCTimestamp, timezone, true) : '—'}</b></article>
       <article><small>START · FORWARD</small><b>{manualForwardTestStartTime ? chartTimeLabel(manualForwardTestStartTime as UTCTimestamp, timezone, true) : '—'}</b></article>
       <article><small>FINISH · FORWARD</small><b>{manualForwardTestFinishTime ? chartTimeLabel(manualForwardTestFinishTime as UTCTimestamp, timezone, true) : '—'}</b></article>
       <article><small>BALANCE FINAL · BACK</small><b className="forward-equity-carry">{currentManualForwardCutResult?.calibrationFinalBalance == null ? '—' : `${currentManualForwardCutResult.calibrationFinalBalance.toFixed(2)} USDT`}</b></article>
-      <article><small>TP ÓPTIMO · BACK</small><b>{currentManualForwardCutResult?.targetPercent == null ? '—' : `${currentManualForwardCutResult.targetPercent.toFixed(2)}%`}</b></article>
+      <article><small>TP ÓPTIMO · BACK → FORWARD</small><b className={currentManualForwardCutResult?.targetPercent == null ? '' : 'forward-positive'}>{currentManualForwardCutResult?.targetPercent == null ? '—' : `${currentManualForwardCutResult.targetPercent.toFixed(2)}%`}</b></article>
       <article><small>PNL BACK · RESULTADO DEL SCAN</small><b className={currentManualForwardCutResult?.calibrationPnl == null ? '' : currentManualForwardCutResult.calibrationPnl >= 0 ? 'forward-positive' : 'forward-negative'}>{currentManualForwardCutResult?.calibrationPnl == null ? '—' : `${currentManualForwardCutResult.calibrationPnl >= 0 ? '+' : ''}${currentManualForwardCutResult.calibrationPnl.toFixed(2)} USDT`}</b></article>
       <article><small>OPS BACK · W/L</small><b>{currentManualForwardCutResult ? `${currentManualForwardCutResult.calibrationOperations} · ${currentManualForwardCutResult.calibrationWins}/${currentManualForwardCutResult.calibrationLosses}` : '—'}</b></article>
       <article><small>PNL FORWARD · RESULTADO</small><b className={currentManualForwardCutResult?.forwardPnl == null ? '' : currentManualForwardCutResult.forwardPnl >= 0 ? 'forward-positive' : 'forward-negative'}>{currentManualForwardCutResult?.forwardPnl == null ? '—' : `${currentManualForwardCutResult.forwardPnl >= 0 ? '+' : ''}${currentManualForwardCutResult.forwardPnl.toFixed(2)} USDT`}</b></article>
