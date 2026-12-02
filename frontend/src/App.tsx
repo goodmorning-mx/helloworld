@@ -1940,7 +1940,7 @@ function Workspace() {
       return Object.fromEntries(Object.entries(stored).filter(([, value]) => typeof value === 'number' && Number.isFinite(value))) as Record<string, number>;
     } catch { return {}; }
   });
-  const [manualForwardCutDrag, setManualForwardCutDrag] = useState<{ symbol: string; time: number; handle: 'start' | 'finish' | 'forward-start' | 'forward-finish' } | null>(null);
+  const [manualForwardCutDrag, setManualForwardCutDrag] = useState<{ symbol: string; time: number; handle: 'start' | 'finish' | 'forward-start' | 'forward-finish'; linkedBoundary: boolean } | null>(null);
   const manualForwardCutDraggingRef = useRef(false);
   const manualForwardCutLastUiUpdateRef = useRef(0);
   const manualForwardFitRef = useRef<{ key: string; targetPercent: number; calibrationPnl: number } | null>(null);
@@ -4471,8 +4471,9 @@ function Workspace() {
   const committedManualForwardTestFinishIndex = Math.max(committedManualForwardTestStartIndex + MANUAL_FORWARD_MIN_SEGMENT_BARS, Math.min(manualForwardClosedBars.length - 1, nearestManualForwardTestFinishIndex));
   const committedManualForwardTestFinishTime = Number(manualForwardClosedBars[committedManualForwardTestFinishIndex]?.time ?? 0);
   const manualForwardStartTime = manualForwardCutDrag?.symbol === symbol && manualForwardCutDrag.handle === 'start' ? manualForwardCutDrag.time : committedManualForwardStartTime;
-  const manualForwardCutTime = manualForwardCutDrag?.symbol === symbol && manualForwardCutDrag.handle === 'finish' ? manualForwardCutDrag.time : committedManualForwardCutTime;
-  const manualForwardTestStartTime = manualForwardCutDrag?.symbol === symbol && manualForwardCutDrag.handle === 'forward-start'
+  const manualForwardDragMovesSharedBoundary = manualForwardCutDrag?.symbol === symbol && manualForwardCutDrag.linkedBoundary;
+  const manualForwardCutTime = manualForwardCutDrag?.symbol === symbol && (manualForwardCutDrag.handle === 'finish' || manualForwardDragMovesSharedBoundary) ? manualForwardCutDrag.time : committedManualForwardCutTime;
+  const manualForwardTestStartTime = manualForwardCutDrag?.symbol === symbol && (manualForwardCutDrag.handle === 'forward-start' || manualForwardDragMovesSharedBoundary)
     ? manualForwardCutDrag.time
     : manualForwardCutDrag?.symbol === symbol && manualForwardCutDrag.handle === 'finish' && storedManualForwardTestStartTime == null
       ? manualForwardCutDrag.time
@@ -4555,8 +4556,12 @@ function Workspace() {
   }, [showManualTracker, broker, symbolHistoryReady, symbol, replayState.active, manualForwardClosedBars, manualForwardStartIndex, committedManualForwardStartTime, committedManualForwardCutTime, committedManualForwardTestStartIndex, committedManualForwardTestStartTime, committedManualForwardTestFinishIndex, committedManualForwardTestFinishTime, manualTrackerEffectivePeriod, manualTrackerStopPercent, manualTrackerLeverage]);
 
   type ManualForwardMarkerHandle = 'start' | 'finish' | 'forward-start' | 'forward-finish';
-  function manualForwardMarkerBounds(handle: ManualForwardMarkerHandle) {
+  function manualForwardMarkerBounds(handle: ManualForwardMarkerHandle, linkedBoundary = false) {
     const lastIndex = manualForwardClosedBars.length - 1;
+    if (linkedBoundary) return {
+      minimum: minimumManualForwardCutIndex,
+      maximum: Math.max(minimumManualForwardCutIndex, Math.min(maximumManualForwardCutIndex, committedManualForwardTestFinishIndex - MANUAL_FORWARD_MIN_SEGMENT_BARS)),
+    };
     if (handle === 'start') return { minimum: manualForwardMinimumStartIndex, maximum: Math.max(manualForwardMinimumStartIndex, Math.min(maximumManualForwardStartIndex, committedManualForwardCutIndex - MANUAL_FORWARD_MIN_SEGMENT_BARS)) };
     if (handle === 'finish') return {
       minimum: minimumManualForwardCutIndex,
@@ -4568,14 +4573,14 @@ function Workspace() {
     return { minimum: committedManualForwardTestStartIndex + MANUAL_FORWARD_MIN_SEGMENT_BARS, maximum: lastIndex };
   }
 
-  function manualForwardCutIndexAtPointer(event: PointerEvent<HTMLElement>, handle: ManualForwardMarkerHandle = manualForwardCutDrag?.handle ?? 'finish') {
+  function manualForwardCutIndexAtPointer(event: PointerEvent<HTMLElement>, handle: ManualForwardMarkerHandle = manualForwardCutDrag?.handle ?? 'finish', linkedBoundary = manualForwardCutDrag?.symbol === symbol && manualForwardCutDrag.linkedBoundary) {
     const bounds = chartStage.current?.getBoundingClientRect();
     const chart = chartRef.current;
     if (!bounds || !chart || manualForwardClosedBars.length === 0) return null;
     const handleOffset = Number((event.target as HTMLElement).dataset.cutOffset ?? 0);
     const logical = chart.timeScale().coordinateToLogical(event.clientX - bounds.left - handleOffset);
     if (logical === null || logical === undefined || !Number.isFinite(Number(logical))) return null;
-    const markerBounds = manualForwardMarkerBounds(handle);
+    const markerBounds = manualForwardMarkerBounds(handle, linkedBoundary);
     const pointerIndex = Math.round(Number(logical));
     const index = Math.max(markerBounds.minimum, Math.min(markerBounds.maximum, pointerIndex));
     const bar = manualForwardClosedBars[index];
@@ -4589,10 +4594,11 @@ function Workspace() {
     manualForwardCutDraggingRef.current = true;
     const rawHandle = event.currentTarget.dataset.cutHandle;
     const handle: ManualForwardMarkerHandle = rawHandle === 'start' || rawHandle === 'finish' || rawHandle === 'forward-start' || rawHandle === 'forward-finish' ? rawHandle : 'finish';
-    const start = manualForwardCutIndexAtPointer(event as unknown as PointerEvent<HTMLElement>, handle);
+    const linkedBoundary = (handle === 'finish' || handle === 'forward-start') && committedManualForwardCutIndex === committedManualForwardTestStartIndex;
+    const start = manualForwardCutIndexAtPointer(event as unknown as PointerEvent<HTMLElement>, handle, linkedBoundary);
     const fallbackTime = handle === 'start' ? manualForwardStartTime : handle === 'finish' ? manualForwardCutTime : handle === 'forward-start' ? manualForwardTestStartTime : manualForwardTestFinishTime;
     const time = start?.time ?? fallbackTime;
-    setManualForwardCutDrag({ symbol, time, handle });
+    setManualForwardCutDrag({ symbol, time, handle, linkedBoundary });
     event.currentTarget.setPointerCapture(event.pointerId);
   }
 
@@ -4601,12 +4607,13 @@ function Workspace() {
     event.preventDefault();
     event.stopPropagation();
     const handle = manualForwardCutDrag?.handle ?? 'finish';
+    const linkedBoundary = manualForwardCutDrag?.symbol === symbol && manualForwardCutDrag.linkedBoundary;
     const next = manualForwardCutIndexAtPointer(event, handle);
     if (next && (manualForwardCutDrag?.symbol !== symbol || manualForwardCutDrag.time !== next.time || manualForwardCutDrag.handle !== handle)) {
       const now = performance.now();
       if (now - manualForwardCutLastUiUpdateRef.current < 33) return;
       manualForwardCutLastUiUpdateRef.current = now;
-      setManualForwardCutDrag({ symbol, time: next.time, handle });
+      setManualForwardCutDrag({ symbol, time: next.time, handle, linkedBoundary });
     }
   }
 
@@ -4615,10 +4622,11 @@ function Workspace() {
     event.preventDefault();
     event.stopPropagation();
     const handle = manualForwardCutDrag?.symbol === symbol ? manualForwardCutDrag.handle : 'finish';
+    const linkedBoundary = manualForwardCutDrag?.symbol === symbol && manualForwardCutDrag.linkedBoundary;
     const final = cancel ? null : manualForwardCutIndexAtPointer(event, handle);
     const requestedTime = final?.time ?? (cancel ? null : manualForwardCutDrag?.symbol === symbol ? manualForwardCutDrag.time : null);
-    const markerBounds = manualForwardMarkerBounds(handle);
-    const isFinishMarker = handle === 'finish' || handle === 'forward-finish';
+    const markerBounds = manualForwardMarkerBounds(handle, linkedBoundary);
+    const isFinishMarker = linkedBoundary || handle === 'finish' || handle === 'forward-finish';
     const nearestOperationClose = requestedTime == null || !isFinishMarker ? null : manualForwardSyncOperations
       .filter(operation => operation.closed)
       .reduce<TrackerVirtualOperation | null>((nearest, operation) => {
@@ -4631,7 +4639,11 @@ function Workspace() {
     manualForwardCutDraggingRef.current = false;
     if (event.target instanceof Element && event.target.hasPointerCapture?.(event.pointerId)) event.target.releasePointerCapture(event.pointerId);
     if (nextTime != null) {
-      if (handle === 'start') setManualForwardStartBySymbol(current => ({ ...current, [symbol]: nextTime }));
+      if (linkedBoundary) {
+        setManualForwardCutBySymbol(current => ({ ...current, [symbol]: nextTime }));
+        setManualForwardTestStartBySymbol(current => ({ ...current, [symbol]: nextTime }));
+      }
+      else if (handle === 'start') setManualForwardStartBySymbol(current => ({ ...current, [symbol]: nextTime }));
       else if (handle === 'finish') setManualForwardCutBySymbol(current => ({ ...current, [symbol]: nextTime }));
       else if (handle === 'forward-start') setManualForwardTestStartBySymbol(current => ({ ...current, [symbol]: nextTime }));
       else setManualForwardTestFinishBySymbol(current => ({ ...current, [symbol]: nextTime }));
