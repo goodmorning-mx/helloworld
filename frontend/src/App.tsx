@@ -3335,7 +3335,7 @@ function Workspace() {
       <line x1={startBack} y1="0" x2={startBack} y2={stageSize.height} className="manual-forward-start-line" pointerEvents="none" />
       <line x1={startBack} y1="0" x2={startBack} y2={stageSize.height} className="manual-forward-cut-handle manual-forward-start-handle" data-cut-handle="start" style={{ pointerEvents: 'stroke', cursor: 'ew-resize' }} onPointerDown={startManualForwardCutDrag} onDoubleClick={() => setManualForwardStartBySymbol(current => { const next = { ...current }; delete next[symbol]; return next; })} />
       <line x1={finishBack} y1="0" x2={finishBack} y2={stageSize.height} className="manual-forward-cut-line" pointerEvents="none" />
-      <line x1={finishBack} y1="0" x2={finishBack} y2={stageSize.height} className="manual-forward-cut-handle manual-forward-finish-handle" data-cut-handle="boundary" style={{ pointerEvents: 'stroke', cursor: 'ew-resize' }} onPointerDown={startManualForwardCutDrag} />
+      <line x1={finishBack} y1="0" x2={finishBack} y2={stageSize.height} className="manual-forward-cut-handle manual-forward-finish-handle" data-cut-handle="boundary" style={{ pointerEvents: 'stroke', cursor: 'ew-resize' }} onPointerDown={startManualForwardCutDrag} onDoubleClick={() => setManualForwardBoundaryBySymbol(current => { const next = { ...current }; delete next[symbol]; return next; })} />
       <line x1={startForward} y1="0" x2={startForward} y2={stageSize.height} className="manual-forward-forward-start-line" pointerEvents="none" />
       <line x1={finishForward} y1="0" x2={finishForward} y2={stageSize.height} className="manual-forward-forward-finish-line" pointerEvents="none" />
       <line x1={finishForward} y1="0" x2={finishForward} y2={stageSize.height} className="manual-forward-cut-handle manual-forward-forward-finish-handle" pointerEvents="none" />
@@ -4566,7 +4566,7 @@ function Workspace() {
       else setManualForwardBoundaryBySymbol(current => ({ ...current, [symbol]: nextTime }));
       const chart = chartRef.current;
       const logicalIndex = manualForwardClosedBars.findIndex(bar => Number(bar.time) === nextTime);
-      if (chart && logicalIndex >= 0) chart.timeScale().setVisibleLogicalRange({ from: manualForwardStartIndex, to: manualForwardClosedBars.length - 1 });
+      if (chart && logicalIndex >= 0) chart.timeScale().setVisibleLogicalRange({ from: handle === 'start' ? logicalIndex : manualForwardStartIndex, to: manualForwardClosedBars.length - 1 });
     }
     setManualForwardCutDrag(null);
     return true;
