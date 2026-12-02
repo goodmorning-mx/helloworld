@@ -18,6 +18,7 @@ const apiUrl = configuredApiUrl === '/api' && window.location.hostname === 'dev.
   : configuredApiUrl;
 const marketWsUrl = apiUrl.replace(/^http/, 'ws');
 const INDICATOR_DEFAULTS_VERSION = 'manual-only-v1';
+const SCANNER_SNAPSHOT_CACHE_KEY = 'helloworld-scanner-snapshot-v1';
 
 function applyDefaultIndicatorPreset() {
   if (localStorage.getItem('helloworld-indicator-defaults-version') === INDICATOR_DEFAULTS_VERSION) return;
@@ -2021,6 +2022,7 @@ function Workspace() {
   const scannerAnalysisBySymbolRef = useRef(scannerAnalysisBySymbol);
   scannerAnalysisBySymbolRef.current = scannerAnalysisBySymbol;
   const [trackerScannerDetail, setTrackerScannerDetail] = useState<ScannerAnalysis | null>(null);
+  const trackerDetailsCacheRef = useRef(new Map<string, ScannerAnalysis>());
   const [walkForwardResult, setWalkForwardResult] = useState<WalkForwardResult | null>(null);
   const [walkForwardError, setWalkForwardError] = useState('');
   const [trackerDetailStatus, setTrackerDetailStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
@@ -2080,6 +2082,24 @@ function Workspace() {
   // Hydrate the last shared scan on page load without starting a new scan.
   useEffect(() => {
     let active = true;
+    try {
+      const cached = JSON.parse(localStorage.getItem(SCANNER_SNAPSHOT_CACHE_KEY) ?? 'null') as ScannerSnapshot | null;
+      if (cached && Array.isArray(cached.universe) && Array.isArray(cached.symbols)) {
+        const cachedUniverse = cached.universe.filter(candidate => candidate && /^[A-Z0-9]{1,32}USDT$/.test(String(candidate.symbol ?? '')));
+        const cachedRows = cached.symbols.filter(row => row && /^[A-Z0-9]{1,32}USDT$/.test(String(row.symbol ?? '')));
+        setActiveMarketSymbols(cachedUniverse);
+        setScannerAnalysisBySymbol(Object.fromEntries(cachedRows.map(row => [row.symbol, row])));
+        const cachedScanTime = cached.last_scanned_at ?? cached.updated_at ?? null;
+        scannerLastScannedAtRef.current = cachedScanTime;
+        setScannerLastScannedAt(cachedScanTime);
+        setScannerSnapshotFreshness(cached.freshness === 'EMPTY' ? 'EMPTY' : 'STALE');
+        setScannerAnalysisProgress({ completed: cachedRows.length, total: cachedRows.length });
+        const cachedHours = Number(cached.config?.snapshot_hours);
+        if (Number.isFinite(cachedHours) && cachedHours >= 1 && cachedHours <= 8) setScannerWindowHours(Math.round(cachedHours));
+      }
+    } catch {
+      try { localStorage.removeItem(SCANNER_SNAPSHOT_CACHE_KEY); } catch { /* Cache storage is optional. */ }
+    }
     const loadSavedScannerSnapshot = async () => {
       try {
         const latest = await fetchJson<ScannerSnapshot>(`${apiUrl}/market/binance/scanner-snapshot`, {
@@ -2087,6 +2107,7 @@ function Workspace() {
           credentials: 'include',
         });
         if (!active) return;
+        try { localStorage.setItem(SCANNER_SNAPSHOT_CACHE_KEY, JSON.stringify(latest)); } catch { /* Keep the live scan usable when browser storage is full. */ }
         const savedUniverse = Array.isArray(latest.universe) ? latest.universe : [];
         const savedRows = Array.isArray(latest.symbols) ? latest.symbols : [];
         setActiveMarketSymbols(savedUniverse);
@@ -2329,9 +2350,9 @@ function Workspace() {
   }, [symbolHistoryReady, trackerRevision, replayState.active, symbol, broker]);
 
   useEffect(() => {
-    setTrackerScannerDetail(null);
-    setTrackerDetailError('');
     if (broker !== 'binance' || !showTracker || replayState.active) {
+      setTrackerScannerDetail(null);
+      setTrackerDetailError('');
       setTrackerDetailStatus('idle');
       return;
     }
@@ -2346,24 +2367,32 @@ function Workspace() {
       setTrackerLossLimitEnabled(true);
     }
     let active = true;
-    let hasLoadedOnce = false;
+    const query = new URLSearchParams({
+      symbols: symbol,
+      // N is an immediate UI control. Do not let an older cached summary
+      // override the value the user just selected while the next snapshot runs.
+      tracker_period: String(workerParameters?.tracker_period ?? trackerPeriod),
+      stop_percent: String(workerParameters?.stop_percent ?? cachedSummary?.stop_percent ?? binanceStopPercent),
+      initial_balance: String(workerParameters?.initial_balance ?? cachedSummary?.initial_balance ?? paperInitialBalance),
+      risk_percent: String(workerParameters?.risk_percent ?? cachedSummary?.risk_percent ?? paperRiskPercent),
+      leverage: String(workerParameters?.leverage ?? cachedSummary?.leverage ?? scannerSelectedLeverage),
+      hours: String(cachedSummary?.snapshot_hours ?? WALK_FORWARD_SNAPSHOT_HOURS),
+      limit: '480',
+      include_operations: 'true',
+      ...(workerParameters?.target_percent != null ? { target_percent: String(workerParameters.target_percent) } : {}),
+    });
+    const cacheKey = query.toString();
+    const cachedDetail = trackerDetailsCacheRef.current.get(cacheKey);
+    if (cachedDetail) {
+      setTrackerScannerDetail(cachedDetail);
+      setTrackerDetailStatus('ready');
+    } else {
+      setTrackerScannerDetail(null);
+      setTrackerDetailStatus('loading');
+    }
+    setTrackerDetailError('');
     const refreshSelectedTracker = async () => {
-      if (!hasLoadedOnce) setTrackerDetailStatus('loading');
       try {
-        const query = new URLSearchParams({
-          symbols: symbol,
-          // N is an immediate UI control. Do not let an older cached summary
-          // override the value the user just selected while the next snapshot runs.
-          tracker_period: String(workerParameters?.tracker_period ?? trackerPeriod),
-          stop_percent: String(workerParameters?.stop_percent ?? cachedSummary?.stop_percent ?? binanceStopPercent),
-          initial_balance: String(workerParameters?.initial_balance ?? cachedSummary?.initial_balance ?? paperInitialBalance),
-          risk_percent: String(workerParameters?.risk_percent ?? cachedSummary?.risk_percent ?? paperRiskPercent),
-          leverage: String(workerParameters?.leverage ?? cachedSummary?.leverage ?? scannerSelectedLeverage),
-          hours: String(cachedSummary?.snapshot_hours ?? WALK_FORWARD_SNAPSHOT_HOURS),
-          limit: '480',
-          include_operations: 'true',
-          ...(workerParameters?.target_percent != null ? { target_percent: String(workerParameters.target_percent) } : {}),
-        });
         const payload = await fetchJson<{ symbols?: ScannerAnalysis[] }>(`${apiUrl}/market/binance/scanner-analysis?${query}`, {
           headers: auth.accessToken ? { Authorization: `Bearer ${auth.accessToken}` } : undefined,
           credentials: 'include',
@@ -2371,11 +2400,16 @@ function Workspace() {
         const row = payload.symbols?.[0];
         if (!active) return;
         if (!row || !row.operation_details || (row.status !== 'VALID' && row.status !== 'STALE')) {
-          setTrackerDetailStatus('error');
-          setTrackerDetailError(row?.error ?? 'El scanner no devolvió el detalle de operaciones para este símbolo.');
+          if (!cachedDetail) {
+            setTrackerDetailStatus('error');
+            setTrackerDetailError(row?.error ?? 'El scanner no devolvió el detalle de operaciones para este símbolo.');
+          }
           return;
         }
-        setTrackerScannerDetail({ ...row, active_parameters: workerParameters });
+        const detail = { ...row, active_parameters: workerParameters };
+        trackerDetailsCacheRef.current.set(cacheKey, detail);
+        if (trackerDetailsCacheRef.current.size > 64) trackerDetailsCacheRef.current.delete(trackerDetailsCacheRef.current.keys().next().value!);
+        setTrackerScannerDetail(detail);
         setScannerAnalysisBySymbol(current => {
           const existing = current[symbol];
           return {
@@ -2391,7 +2425,6 @@ function Workspace() {
         });
         setTrackerDetailStatus('ready');
         setTrackerDetailError('');
-        hasLoadedOnce = true;
         if (row.tp_optimal_percent != null) {
           setBinanceTargetPercent(current => current === row.tp_optimal_percent ? current : row.tp_optimal_percent!);
           localStorage.setItem('helloworld-binance-target-percent', String(row.tp_optimal_percent));
@@ -2399,8 +2432,10 @@ function Workspace() {
         }
       } catch (error) {
         if (!active) return;
-        setTrackerDetailStatus('error');
-        setTrackerDetailError(error instanceof Error ? error.message : 'No se pudo cargar el detalle del Tracker.');
+        if (!cachedDetail) {
+          setTrackerDetailStatus('error');
+          setTrackerDetailError(error instanceof Error ? error.message : 'No se pudo cargar el detalle del Tracker.');
+        }
       }
     };
     void refreshSelectedTracker();
@@ -2441,7 +2476,11 @@ function Workspace() {
     if (broker !== 'binance' || activeMarketSymbols.length === 0) return;
     const symbols = activeMarketSymbols.map(candidate => candidate.symbol);
     const requests = [
-      ...symbols.map(candidate => preloadRecentBars(candidate, entryInterval, cached => fetchRecentApiBars(apiUrl, candidate, entryInterval, INITIAL_ENTRY_BARS, auth.accessToken, cached))),
+      ...symbols.map(candidate => preloadRecentBars(candidate, entryInterval, async cached => {
+        if (cached.length >= WALK_FORWARD_ENTRY_BARS) return fetchRecentApiBars(apiUrl, candidate, entryInterval, INITIAL_ENTRY_BARS, auth.accessToken, cached);
+        const warmWindow = await fetchRecentApiBars(apiUrl, candidate, entryInterval, WALK_FORWARD_ENTRY_BARS, auth.accessToken, []);
+        return mergeBars(cached as LiveBar[], warmWindow as LiveBar[]);
+      }, WALK_FORWARD_ENTRY_BARS)),
       ...symbols.slice(0, 10).map(candidate => preloadRecentBars(candidate, interval === '1s' ? '1m' : interval, cached => fetchRecentApiBars(apiUrl, candidate, interval === '1s' ? '1m' : interval, INITIAL_CONTEXT_BARS, auth.accessToken, cached))),
     ];
     void Promise.all(requests).catch(() => undefined);
@@ -2831,6 +2870,10 @@ function Workspace() {
       requestAnimationFrame(() => { if (active) initializingViewport = false; });
       setTrackerRevision(value => value + 1);
       setViewportRevision(value => value + 1);
+      if (cached.length > trackerPeriod) {
+        setReplayStartTime(walkForwardBoundaryTime(candleBarsRef.current));
+        setSymbolHistoryReady(true);
+      }
     }).catch(() => undefined);
     void requestRecentBars(symbol, entryInterval, cached => fetchRecentApiBars(apiUrl, symbol, entryInterval, INITIAL_ENTRY_BARS, auth.accessToken, cached))
       .then(async recent => {
@@ -4640,8 +4683,9 @@ function Workspace() {
       return;
     }
     if (broker === 'binance' && !replayState.active) {
-      const history = trackerScannerDetail?.symbol === symbol && trackerScannerDetail.operation_details
-        ? trackerOperationsFromScanner(trackerScannerDetail.operation_details, trackerScannerDetail.active_parameters?.target_percent ?? trackerScannerDetail.tp_optimal_percent ?? binanceTargetPercent, trackerScannerDetail.active_parameters?.stop_percent ?? binanceStopPercent)
+      const hasCanonicalHistory = trackerScannerDetail?.symbol === symbol && Boolean(trackerScannerDetail.operation_details);
+      const history = hasCanonicalHistory
+        ? trackerOperationsFromScanner(trackerScannerDetail?.operation_details ?? [], trackerScannerDetail?.active_parameters?.target_percent ?? trackerScannerDetail?.tp_optimal_percent ?? binanceTargetPercent, trackerScannerDetail?.active_parameters?.stop_percent ?? binanceStopPercent)
         : [];
       if (!symbolHistoryReady) {
         setTrackerVirtualOperations(history);
@@ -4673,7 +4717,7 @@ function Workspace() {
         trackerOpenTargetRef.current = null;
       }
       const liveOperations = simulatedLiveOperations.filter(operation => !operation.closed);
-      setTrackerVirtualOperations([...history, ...liveOperations]);
+      setTrackerVirtualOperations(hasCanonicalHistory ? [...history, ...liveOperations] : simulatedLiveOperations);
       return;
     }
     const source = renderBars(candleBarsRef.current, Math.max(300, Math.round(trackerPeriod) + 1));
@@ -5175,13 +5219,11 @@ function Workspace() {
     ? productionWorkerStatus?.status === 'ERROR' || productionWorkerStatus?.status === 'DEGRADED' ? 'ERROR' : 'SINCRONIZADO'
     : replayState.active
       ? 'REPLAY'
-      : trackerDetailStatus === 'loading' && scannerTargetPercent == null
-        ? 'ACTUALIZANDO'
-        : trackerDetailStatus === 'error' && scannerTargetPercent == null
-          ? 'ERROR'
-          : parameterAnalysis?.status === 'STALE'
-            ? 'DESACTUALIZADO'
-            : scannerTargetPercent != null ? 'SINCRONIZADO' : 'ESPERANDO';
+      : trackerDetailStatus === 'error' && scannerTargetPercent == null
+        ? 'ERROR'
+        : parameterAnalysis?.status === 'STALE'
+          ? 'DESACTUALIZADO'
+          : scannerTargetPercent != null ? 'SINCRONIZADO' : '';
   const parameterLastBar = parameterAnalysis?.last_bar_time
     ? new Date(parameterAnalysis.last_bar_time * 1000).toLocaleTimeString('es-MX', { timeZone: timezone, hour: '2-digit', minute: '2-digit' })
     : '—';
@@ -5206,7 +5248,7 @@ function Workspace() {
       <div className="parameter-value parameter-value-notional"><small>NOTIONAL</small><strong>{parameterSizingPreview ? `${parameterSizingPreview.notional.toFixed(2)} USDT` : '—'}</strong><em>{parameterSizingPreview ? `${parameterSizingPreview.quantity.toFixed(binanceRules?.quantity_precision ?? 6)} qty · tamaño calculado` : 'esperando precio y reglas'}</em></div>
       <label className={`parameter-value parameter-value-level parameter-value-period ${productionWorkerRunning ? 'parameter-value-period-locked' : ''}`}><small>N VELAS · TRACKER</small><input aria-label="N de velas del Tracker" type="number" min="4" max="20" step="1" title={productionWorkerRunning ? "El worker recalibra N automáticamente; deténlo para cambiar este valor." : "Configura N entre 4 y 20 velas."} value={productionWorkerRunning ? effectiveTrackerPeriod : trackerPeriodDraft} disabled={productionWorkerRunning} onChange={event => setTrackerPeriodDraft(event.target.value)} onBlur={() => { const parsed = Number(trackerPeriodDraft); const next = Number.isFinite(parsed) ? Math.max(4, Math.min(20, Math.round(parsed))) : trackerPeriod; setTrackerPeriod(next); setTrackerPeriodDraft(String(next)); }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /><em>{productionWorkerRunning ? 'worker activo · N auto recalibrado' : 'editable · N de 4 a 20 · aplica al Tracker/scan'}</em></label>
     </div>
-    <small className="parameter-card-foot">{liveAdaptiveParameters ? `Worker ${symbol}: TP +${liveAdaptiveParameters.target_percent?.toFixed(2) ?? '—'}% · SL cierre −${effectiveStopPercent.toFixed(2)}% · SL limitado −${limitedStopRoePercent == null ? '—' : Math.abs(limitedStopRoePercent).toFixed(2)}% ROE · N ${effectiveTrackerPeriod} · versión ${productionWorkerStatus?.parameter_version ?? 0}.` : scannerTargetPercent != null ? `Preview ${symbol}: TP del Scanner, SL de cierre −${effectiveStopPercent.toFixed(2)}% y SL limitado Tracker −${limitedStopRoePercent == null ? '—' : Math.abs(limitedStopRoePercent).toFixed(2)}% ROE; sizing Mín/Máx según balance y reglas Binance.` : `Esperando TP del Scanner para completar el preview de ${symbol}.`}</small>
+    <small className="parameter-card-foot">{liveAdaptiveParameters ? `Worker ${symbol}: TP +${liveAdaptiveParameters.target_percent?.toFixed(2) ?? '—'}% · SL cierre −${effectiveStopPercent.toFixed(2)}% · SL limitado −${limitedStopRoePercent == null ? '—' : Math.abs(limitedStopRoePercent).toFixed(2)}% ROE · N ${effectiveTrackerPeriod} · versión ${productionWorkerStatus?.parameter_version ?? 0}.` : scannerTargetPercent != null ? `Preview ${symbol}: TP del Scanner, SL de cierre −${effectiveStopPercent.toFixed(2)}% y SL limitado Tracker −${limitedStopRoePercent == null ? '—' : Math.abs(limitedStopRoePercent).toFixed(2)}% ROE; sizing Mín/Máx según balance y reglas Binance.` : `TP de Scanner no disponible para ${symbol}.`}</small>
   </aside>;
   const walkForwardCutLabel = walkForwardResult?.split_time != null ? new Date(walkForwardResult.split_time * 1000).toLocaleString('es-MX', { timeZone: timezone, hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short' }) : '—';
   const walkForwardCard = <section className="walk-forward-results" aria-label={`Resultados snapshot y forward de ${symbol}`}>
@@ -5466,7 +5508,7 @@ function Workspace() {
     <small className="manual-forward-cut-status" role="status">{currentManualForwardCutStudy?.loading ? '◌ ' : currentManualForwardCutResult?.calibrationPnl != null ? '● ' : '· '}{manualForwardCutStatus} · Back y Forward usan equity inicial independiente de 100 USDT; comparten reglas de Tracker y el TP se optimiza solo en Back.</small>
   </section> : null;
   const trackerFactorTable = showTracker && trackerRawSeries.length ? <section className="tracker-factor-table-panel" aria-label="Valores numéricos de volatilidad y TP"><div className="tracker-equity-title"><span>Valores numéricos · WIN</span><small>orden cronológico</small></div><div className="tracker-factor-table-scroll"><table className="tracker-factor-table"><thead><tr><th>#</th><th>Cierre</th><th>TP ROE %</th><th>LEV.</th><th>TP PRECIO %</th><th>N AP %</th><th>N CIERRE %</th><th>TP / N AP</th><th>N CIERRE / N AP</th></tr></thead><tbody>{trackerRawSeries.map((operation, index) => { const tpFactor = operation.bodyAveragePercentAtOpen > 0 ? operation.finalTargetPercent / operation.bodyAveragePercentAtOpen : 0; const volatilityRatio = operation.bodyAveragePercentAtOpen > 0 ? operation.bodyAveragePercentAtClose / operation.bodyAveragePercentAtOpen : 0; return <tr key={`factor-row-${operation.id}`}><td>{index + 1}</td><td>{new Date(Number(operation.end.time) * 1000).toLocaleString('es-MX', { timeZone: timezone, dateStyle: 'short', timeStyle: 'short' })}</td><td>{operation.finalTargetRoePercent.toFixed(3)}%</td><td>{operation.leverage.toFixed(1)}x</td><td>{operation.finalTargetPercent.toFixed(3)}%</td><td>{operation.bodyAveragePercentAtOpen.toFixed(3)}%</td><td>{operation.bodyAveragePercentAtClose.toFixed(3)}%</td><td>{tpFactor.toFixed(2)}x</td><td>{volatilityRatio.toFixed(2)}x</td></tr>; })}</tbody></table></div></section> : null;
-  const trackerEquityPanel = showTracker ? <section className="tracker-stats-panel" aria-label="Estadísticas del indicador Tracker"><div className="tracker-stats-head"><div><span className="positions-kicker">TRACKER · {symbol} · 1M · 8H · SIMULACIÓN</span><div className="tracker-title-row"><h2>Estadísticas Tracker</h2></div><p>Últimas 8 horas · 480 velas cerradas de 1 minuto · balance inicial {paperInitialBalance.toFixed(2)} USDT</p><small className={`tracker-detail-status tracker-detail-${trackerDetailStatus}`} role="status" title={trackerDetailError || undefined}>{trackerDetailStatus === 'loading' ? 'Sincronizando análisis del scanner…' : trackerDetailStatus === 'error' ? `Error al sincronizar: ${trackerDetailError}` : trackerDetailStatus === 'ready' ? 'Análisis del scanner sincronizado' : ''}</small></div><div className="tracker-final-metrics"><div><small>Resultado final</small><strong className={trackerDisplayedPnl >= 0 ? 'tracker-equity-positive' : 'tracker-equity-negative'}>{trackerDisplayedPnl >= 0 ? '+' : ''}{trackerDisplayedPnl.toFixed(4)} USDT</strong></div><div><small>Balance máximo</small><strong>{trackerMaxBalance.toFixed(4)} USDT</strong></div><div><small>Balance mínimo</small><strong>{trackerMinBalance.toFixed(4)} USDT</strong></div><div className={trackerStepPercent == null ? '' : trackerStepPercent < 2 ? 'tracker-step-low' : trackerStepPercent > 4 ? 'tracker-step-high' : 'tracker-step-in-range'} title={"Suma de cambios absolutos entre cierres en las últimas " + trackerPeriod + " velas de 1 minuto. " + trackerStepStatus}><small>% Step · {trackerPeriod} × 1m</small><strong>{trackerStepPercent == null ? '—' : trackerStepPercent.toFixed(2) + '%'}</strong><small>{trackerStepStatus}</small></div></div></div>{workerLogPanel}<div className="tracker-stats-grid"><div><small>Total operaciones</small><strong>{trackerVirtualOperations.length}</strong></div><div><small>Wins</small><strong className="tracker-stat-win">{trackerWins}</strong></div><div><small>Losses</small><strong className="tracker-stat-loss">{trackerLosses}</strong></div><div><small>Win rate</small><strong>{trackerSettled ? `${trackerWinRate.toFixed(1)}%` : '—'}</strong></div><div><small>Avg win</small><strong className={trackerAverageWinValue >= 0 ? 'tracker-stat-win' : 'tracker-stat-loss'}>{trackerWins ? trackerAverageWin.toFixed(4) + " USDT" : "—"}</strong></div><div><small>Avg loss</small><strong className="tracker-stat-loss">{trackerLosses ? trackerAverageLoss.toFixed(4) + " USDT" : "—"}</strong></div><div><small>Equity final</small><strong>{trackerDisplayedEquity.toFixed(4)} USDT</strong></div></div><div className="tracker-equity-wrap"><div className="tracker-equity-title"><span>Curva de equity simulada</span><small>{trackerClosedOperations.length} operaciones liquidadas</small></div>{trackerClosedOperations.length ? <svg className="tracker-equity-chart" viewBox={`0 0 ${trackerChartWidth} ${trackerChartHeight}`} role="img" aria-label="Curva de equity simulada"><line x1={trackerChartPadding.left} y1={trackerChartPadding.top + (1 - (paperInitialBalance - trackerChartMin) / Math.max(.000001, trackerChartMax - trackerChartMin)) * (trackerChartHeight - trackerChartPadding.top - trackerChartPadding.bottom)} x2={trackerChartWidth - trackerChartPadding.right} y2={trackerChartPadding.top + (1 - (paperInitialBalance - trackerChartMin) / Math.max(.000001, trackerChartMax - trackerChartMin)) * (trackerChartHeight - trackerChartPadding.top - trackerChartPadding.bottom)} className="tracker-equity-baseline" /><polyline points={trackerEquityPointsSvg} className={trackerEquity >= paperInitialBalance ? 'tracker-equity-line tracker-equity-line-positive tracker-equity-line-positive' : 'tracker-equity-line tracker-equity-line-negative'} />{trackerEquityCoordinates.map((point, index) => index === 0 ? <circle key="tracker-equity-start" cx={point.x} cy={point.y} r="5" className="tracker-equity-dot" /> : <circle key={`tracker-equity-${point.time}-${index}`} cx={point.x} cy={point.y} r="7" className="tracker-equity-hover-point" onPointerEnter={() => setTrackerEquityHover({ x: point.x, y: point.y, equity: point.equity, time: point.time, side: point.side, status: point.status })} onPointerLeave={() => setTrackerEquityHover(null)}><title>{new Date(point.time * 1000).toLocaleString('es-MX', { timeZone: timezone })} · Balance {point.equity.toFixed(4)} USDT</title></circle>)}{trackerEquityHover && <g className="tracker-equity-tooltip" pointerEvents="none"><rect x={Math.max(6, Math.min(trackerChartWidth - 196, trackerEquityHover.x + 10))} y={Math.max(6, trackerEquityHover.y - 62)} width="190" height="52" rx="5" /><text x={Math.max(16, Math.min(trackerChartWidth - 186, trackerEquityHover.x + 20))} y={Math.max(21, trackerEquityHover.y - 43)}>Cierre {new Date(trackerEquityHover.time * 1000).toLocaleString('es-MX', { timeZone: timezone, dateStyle: 'short', timeStyle: 'short' })}</text><text x={Math.max(16, Math.min(trackerChartWidth - 186, trackerEquityHover.x + 20))} y={Math.max(38, trackerEquityHover.y - 26)}>Balance {trackerEquityHover.equity.toFixed(4)} USDT · {trackerEquityHover.side}</text><text x={Math.max(55, trackerEquityHover.y - 9)} y={Math.max(55, trackerEquityHover.y - 9)}>{trackerEquityHover.status}</text></g>}</svg> : <p className="tracker-equity-empty">Aún no hay operaciones cerradas para graficar.</p>}<div ref={trackerSummaryHost} /></div></section> : null;
+  const trackerEquityPanel = showTracker ? <section className="tracker-stats-panel" aria-label="Estadísticas del indicador Tracker"><div className="tracker-stats-head"><div><span className="positions-kicker">TRACKER · {symbol} · 1M · 8H · SIMULACIÓN</span><div className="tracker-title-row"><h2>Estadísticas Tracker</h2></div><p>Últimas 8 horas · hasta 480 velas cerradas de 1 minuto · balance inicial {paperInitialBalance.toFixed(2)} USDT</p>{trackerDetailStatus === 'error' && <small className="tracker-detail-status tracker-detail-error" role="status" title={trackerDetailError}>Error al sincronizar: {trackerDetailError}</small>}</div><div className="tracker-final-metrics"><div><small>Resultado final</small><strong className={trackerDisplayedPnl >= 0 ? 'tracker-equity-positive' : 'tracker-equity-negative'}>{trackerDisplayedPnl >= 0 ? '+' : ''}{trackerDisplayedPnl.toFixed(4)} USDT</strong></div><div><small>Balance máximo</small><strong>{trackerMaxBalance.toFixed(4)} USDT</strong></div><div><small>Balance mínimo</small><strong>{trackerMinBalance.toFixed(4)} USDT</strong></div><div className={trackerStepPercent == null ? '' : trackerStepPercent < 2 ? 'tracker-step-low' : trackerStepPercent > 4 ? 'tracker-step-high' : 'tracker-step-in-range'} title={"Suma de cambios absolutos entre cierres en las últimas " + trackerPeriod + " velas de 1 minuto. " + trackerStepStatus}><small>% Step · {trackerPeriod} × 1m</small><strong>{trackerStepPercent == null ? '—' : trackerStepPercent.toFixed(2) + '%'}</strong><small>{trackerStepStatus}</small></div></div></div>{workerLogPanel}<div className="tracker-stats-grid"><div><small>Total operaciones</small><strong>{trackerVirtualOperations.length}</strong></div><div><small>Wins</small><strong className="tracker-stat-win">{trackerWins}</strong></div><div><small>Losses</small><strong className="tracker-stat-loss">{trackerLosses}</strong></div><div><small>Win rate</small><strong>{trackerSettled ? `${trackerWinRate.toFixed(1)}%` : '—'}</strong></div><div><small>Avg win</small><strong className={trackerAverageWinValue >= 0 ? 'tracker-stat-win' : 'tracker-stat-loss'}>{trackerWins ? trackerAverageWin.toFixed(4) + " USDT" : "—"}</strong></div><div><small>Avg loss</small><strong className="tracker-stat-loss">{trackerLosses ? trackerAverageLoss.toFixed(4) + " USDT" : "—"}</strong></div><div><small>Equity final</small><strong>{trackerDisplayedEquity.toFixed(4)} USDT</strong></div></div><div className="tracker-equity-wrap"><div className="tracker-equity-title"><span>Curva de equity simulada</span><small>{trackerClosedOperations.length} operaciones liquidadas</small></div>{trackerClosedOperations.length ? <svg className="tracker-equity-chart" viewBox={`0 0 ${trackerChartWidth} ${trackerChartHeight}`} role="img" aria-label="Curva de equity simulada"><line x1={trackerChartPadding.left} y1={trackerChartPadding.top + (1 - (paperInitialBalance - trackerChartMin) / Math.max(.000001, trackerChartMax - trackerChartMin)) * (trackerChartHeight - trackerChartPadding.top - trackerChartPadding.bottom)} x2={trackerChartWidth - trackerChartPadding.right} y2={trackerChartPadding.top + (1 - (paperInitialBalance - trackerChartMin) / Math.max(.000001, trackerChartMax - trackerChartMin)) * (trackerChartHeight - trackerChartPadding.top - trackerChartPadding.bottom)} className="tracker-equity-baseline" /><polyline points={trackerEquityPointsSvg} className={trackerEquity >= paperInitialBalance ? 'tracker-equity-line tracker-equity-line-positive tracker-equity-line-positive' : 'tracker-equity-line tracker-equity-line-negative'} />{trackerEquityCoordinates.map((point, index) => index === 0 ? <circle key="tracker-equity-start" cx={point.x} cy={point.y} r="5" className="tracker-equity-dot" /> : <circle key={`tracker-equity-${point.time}-${index}`} cx={point.x} cy={point.y} r="7" className="tracker-equity-hover-point" onPointerEnter={() => setTrackerEquityHover({ x: point.x, y: point.y, equity: point.equity, time: point.time, side: point.side, status: point.status })} onPointerLeave={() => setTrackerEquityHover(null)}><title>{new Date(point.time * 1000).toLocaleString('es-MX', { timeZone: timezone })} · Balance {point.equity.toFixed(4)} USDT</title></circle>)}{trackerEquityHover && <g className="tracker-equity-tooltip" pointerEvents="none"><rect x={Math.max(6, Math.min(trackerChartWidth - 196, trackerEquityHover.x + 10))} y={Math.max(6, trackerEquityHover.y - 62)} width="190" height="52" rx="5" /><text x={Math.max(16, Math.min(trackerChartWidth - 186, trackerEquityHover.x + 20))} y={Math.max(21, trackerEquityHover.y - 43)}>Cierre {new Date(trackerEquityHover.time * 1000).toLocaleString('es-MX', { timeZone: timezone, dateStyle: 'short', timeStyle: 'short' })}</text><text x={Math.max(16, Math.min(trackerChartWidth - 186, trackerEquityHover.x + 20))} y={Math.max(38, trackerEquityHover.y - 26)}>Balance {trackerEquityHover.equity.toFixed(4)} USDT · {trackerEquityHover.side}</text><text x={Math.max(55, trackerEquityHover.y - 9)} y={Math.max(55, trackerEquityHover.y - 9)}>{trackerEquityHover.status}</text></g>}</svg> : <p className="tracker-equity-empty">Aún no hay operaciones cerradas para graficar.</p>}<div ref={trackerSummaryHost} /></div></section> : null;
   const normalTrackerGroup = showTracker ? <section className="tracker-mode-group tracker-mode-normal" aria-label="Tracker normal y producción">
     <header className="tracker-mode-group-header"><strong>TRACKER NORMAL · PRODUCCIÓN</strong><span>Indicador, scanner, validación retrospectiva y worker</span></header>
     {broker === 'binance' && parameterCard}
