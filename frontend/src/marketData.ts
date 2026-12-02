@@ -7,9 +7,10 @@ export type MarketBar = {
 };
 
 const DATABASE_NAME = 'helloworld-market-data';
-const DATABASE_VERSION = 2;
+const DATABASE_VERSION = 3;
 const LEGACY_STORE_NAME = 'ohlc';
 const STORE_NAME = 'ohlc-candles';
+const ANALYSIS_STORE_NAME = 'analysis-results';
 const LIVE_CACHE_DAYS = 2;
 const HISTORY_CACHE_DAYS = 31;
 const HISTORY_CACHE_PREFIX = 'history:';
@@ -170,6 +171,7 @@ function openDatabase(): Promise<IDBDatabase> {
       const database = request.result;
       if (!database.objectStoreNames.contains(LEGACY_STORE_NAME)) database.createObjectStore(LEGACY_STORE_NAME);
       if (!database.objectStoreNames.contains(STORE_NAME)) database.createObjectStore(STORE_NAME);
+      if (!database.objectStoreNames.contains(ANALYSIS_STORE_NAME)) database.createObjectStore(ANALYSIS_STORE_NAME);
       const transaction = request.transaction;
       if (!transaction) return;
       const legacy = transaction.objectStore(LEGACY_STORE_NAME);
@@ -197,6 +199,48 @@ function openDatabase(): Promise<IDBDatabase> {
     };
     request.onerror = () => reject(request.error ?? new Error('No se pudo abrir el cache OHLC'));
   });
+}
+
+type CachedAnalysisRecord<T> = { savedAt: number; value: T };
+
+/** Persist derived scanner results separately from OHLC so repeat scans can
+ * reuse complete operation details without rerunning the simulation. */
+export async function readCachedAnalysis<T>(key: string, maxAgeMs: number): Promise<T | null> {
+  try {
+    const database = await openDatabase();
+    try {
+      const record = await new Promise<CachedAnalysisRecord<T> | undefined>((resolve, reject) => {
+        const request = database.transaction(ANALYSIS_STORE_NAME, 'readonly').objectStore(ANALYSIS_STORE_NAME).get(key);
+        request.onsuccess = () => resolve(request.result as CachedAnalysisRecord<T> | undefined);
+        request.onerror = () => reject(request.error ?? new Error('No se pudo leer el cache del análisis'));
+      });
+      if (!record || !Number.isFinite(record.savedAt) || Date.now() - record.savedAt > maxAgeMs) return null;
+      return record.value;
+    } finally {
+      database.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+export async function cacheAnalysis<T>(key: string, value: T): Promise<void> {
+  try {
+    const database = await openDatabase();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const transaction = database.transaction(ANALYSIS_STORE_NAME, 'readwrite');
+        transaction.objectStore(ANALYSIS_STORE_NAME).put({ savedAt: Date.now(), value } satisfies CachedAnalysisRecord<T>, key);
+        transaction.oncomplete = () => resolve();
+        transaction.onerror = () => reject(transaction.error ?? new Error('No se pudo guardar el cache del análisis'));
+        transaction.onabort = () => reject(transaction.error ?? new Error('Se canceló el guardado del análisis'));
+      });
+    } finally {
+      database.close();
+    }
+  } catch {
+    // Persisted analysis is an optimization; the scan remains usable if IDB is unavailable.
+  }
 }
 
 export async function readCachedBars(symbol: string, interval: string, scope: MarketCacheScope = 'live'): Promise<MarketBar[]> {
