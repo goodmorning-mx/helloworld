@@ -2085,13 +2085,15 @@ function Workspace() {
     try {
       const cached = JSON.parse(localStorage.getItem(SCANNER_SNAPSHOT_CACHE_KEY) ?? 'null') as ScannerSnapshot | null;
       if (cached && Array.isArray(cached.universe) && Array.isArray(cached.symbols)) {
-        setActiveMarketSymbols(cached.universe);
-        setScannerAnalysisBySymbol(Object.fromEntries(cached.symbols.map(row => [row.symbol, row])));
+        const cachedUniverse = cached.universe.filter(candidate => candidate && /^[A-Z0-9]{1,32}USDT$/.test(String(candidate.symbol ?? '')));
+        const cachedRows = cached.symbols.filter(row => row && /^[A-Z0-9]{1,32}USDT$/.test(String(row.symbol ?? '')));
+        setActiveMarketSymbols(cachedUniverse);
+        setScannerAnalysisBySymbol(Object.fromEntries(cachedRows.map(row => [row.symbol, row])));
         const cachedScanTime = cached.last_scanned_at ?? cached.updated_at ?? null;
         scannerLastScannedAtRef.current = cachedScanTime;
         setScannerLastScannedAt(cachedScanTime);
         setScannerSnapshotFreshness(cached.freshness === 'EMPTY' ? 'EMPTY' : 'STALE');
-        setScannerAnalysisProgress({ completed: cached.symbols.length, total: cached.symbols.length });
+        setScannerAnalysisProgress({ completed: cachedRows.length, total: cachedRows.length });
         const cachedHours = Number(cached.config?.snapshot_hours);
         if (Number.isFinite(cachedHours) && cachedHours >= 1 && cachedHours <= 8) setScannerWindowHours(Math.round(cachedHours));
       }
