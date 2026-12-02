@@ -480,7 +480,7 @@
 .manual-forward-cut-card { display: grid; gap: .4rem; margin: 0 0 .55rem; padding: .5rem .6rem; border: 1px solid #176a78; border-radius: 7px; background: linear-gradient(100deg, #09171c, #101820 60%, #0c2024); }
 .manual-forward-cut-card > header { display: flex; align-items: baseline; justify-content: space-between; gap: .6rem; color: #69e9f4; font: 800 .57rem 'DM Mono', monospace; letter-spacing: .06em; }
 .manual-forward-cut-card > header span { color: #829eaa; font: 600 .47rem 'DM Mono', monospace; }
-.manual-forward-cut-metrics { display: grid; grid-template-columns: repeat(11, minmax(0, 1fr)); gap: .3rem; }
+.manual-forward-cut-metrics { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: .3rem; }
 .manual-forward-cut-metrics article { display: grid; min-width: 0; gap: .18rem; padding: .34rem .4rem; border: 1px solid #23434d; border-radius: 5px; background: #0a141a; }
 .manual-forward-cut-metrics small { overflow: hidden; color: #87a4ae; font: 600 .45rem 'DM Mono', monospace; text-overflow: ellipsis; white-space: nowrap; }
 .manual-forward-cut-metrics b { overflow: hidden; color: #d4e7eb; font: 800 .62rem 'DM Mono', monospace; text-overflow: ellipsis; white-space: nowrap; }
