@@ -3,7 +3,7 @@ import { AuthGuard, AuthProvider, createAuthClient, useAuth, type AuthClient } f
 import { PwaRuntime } from '@goodmorning/gm-pwa';
 import { CandlestickSeries, createChart, type IPriceLine, type Time, type UTCTimestamp } from 'lightweight-charts';
 import LabWindow, { type LabRecommendations } from './LabWindow';
-import { cacheBars, preloadRecentBars, readCachedBars, requestRecentBars, type MarketBar } from './marketData';
+import { cacheAnalysis, cacheBars, preloadRecentBars, readCachedAnalysis, readCachedBars, requestRecentBars, type MarketBar } from './marketData';
 import { calculateDailyTimeWindow, calculateHeikinAshi, calculateHeikinAshiBar, calculateRsi, calculateSslChannel, calculateTrackerCloseReason, calculateTrackerLevels, calculateTrackerSignal, calculateWickExtensions, IncrementalIndicatorSeries } from './indicators';
 import { tradingCosts, tradingCostRate } from './tradingCosts';
 import { Profiling, type ProfilingSnapshot } from './profiling';
@@ -238,6 +238,26 @@ type ManualScannerCombinedResult = ManualTrackerCutResult & {
   forwardStartTime: number;
   forwardEndTime: number;
 };
+
+function manualCombinedCacheSignature(
+  bars: MarketBar[],
+  parameters: { startIndex: number; cutIndex: number; forwardStartIndex: number; forwardEndIndex: number; period: number; stop: number; leverage: number },
+) {
+  // Two independent 32-bit rolling hashes make a compact IndexedDB key while
+  // covering every candle value used by both the fit and forward simulation.
+  let first = 0x811c9dc5;
+  let second = 0x9e3779b9;
+  const mix = (value: string) => {
+    for (let index = 0; index < value.length; index += 1) {
+      const code = value.charCodeAt(index);
+      first = Math.imul(first ^ code, 0x01000193);
+      second = Math.imul(second ^ (code + index), 0x85ebca6b);
+    }
+  };
+  mix(JSON.stringify(parameters));
+  for (const bar of bars) mix(`${bar.time},${bar.open},${bar.high},${bar.low},${bar.close};`);
+  return `${(first >>> 0).toString(16)}-${(second >>> 0).toString(16)}-${bars.length}`;
+}
 type TrackerScannerOperation = {
   side: 'LONG' | 'SHORT'; entry_time: number; entry_price: number; exit_time: number; exit_price: number;
   min_roe: number; min_roe_time: number; min_roe_price: number; max_roe: number; max_roe_time: number; max_roe_price: number;
@@ -2134,7 +2154,6 @@ function Workspace() {
     const loadManualTrackerData = manualScanMode !== null;
     manualScanModeRef.current = null;
     if (loadManualTrackerData) {
-      setManualScannerBarsBySymbol({});
       setScannerAnalysisProgress({ completed: 0, total: 0, phase: 'LIQUIDEZ', currentSymbol: undefined, completedSymbols: [] });
     }
     let active = true;
@@ -2204,7 +2223,6 @@ function Workspace() {
           ? 'El snapshot compartido contiene símbolos con datos stale o error.'
           : snapshot.freshness === 'STALE' ? 'El snapshot compartido está desactualizado.' : '');
         if (loadManualTrackerData) {
-          setManualScannerBarsBySymbol({});
           const loadedBarsBySymbol: Record<string, MarketBar[]> = {};
           let nextIndex = 0;
           const completedSymbols: string[] = [];
@@ -2218,21 +2236,33 @@ function Workspace() {
               const isCombinedScan = manualScanMode === 'combined';
               if (active) setScannerAnalysisProgress(current => ({ ...current, phase: 'HISTORIAL', currentSymbol: candidate.symbol }));
               try {
-                const payload = await fetchJson<{ bars?: Array<MarketBar & { closed?: boolean }> }>(`${apiUrl}/market/binance/candles/${encodeURIComponent(candidate.symbol)}?interval=1m&limit=${isCombinedScan ? 1001 : 481}`, {
-                  headers: auth.accessToken ? { Authorization: `Bearer ${auth.accessToken}` } : {},
-                  credentials: 'include',
-                });
-                const bars = (Array.isArray(payload.bars) ? payload.bars : [])
-                  .filter(bar => bar.closed !== false && Number.isFinite(bar.time) && Number.isFinite(bar.open) && Number.isFinite(bar.high) && Number.isFinite(bar.low) && Number.isFinite(bar.close))
-                  .slice(isCombinedScan ? -960 : -480)
-                  .map(({ time, open, high, low, close }) => ({ time, open, high, low, close }));
+                const minimumBars = isCombinedScan ? 960 : 480;
+                const lastClosedCandleTime = Math.floor(Date.now() / 60_000) * 60 - 60;
+                const cachedBars = await readCachedBars(candidate.symbol, '1m');
+                const cachedClosedBars = cachedBars
+                  .filter(bar => bar.time <= lastClosedCandleTime && Number.isFinite(bar.open) && Number.isFinite(bar.high) && Number.isFinite(bar.low) && Number.isFinite(bar.close))
+                  .slice(-minimumBars);
+                const cachedBarsAreFresh = cachedClosedBars.length >= minimumBars
+                  && cachedClosedBars[cachedClosedBars.length - 1]?.time >= lastClosedCandleTime;
+                let bars: MarketBar[];
+                if (cachedBarsAreFresh) {
+                  bars = cachedClosedBars;
+                } else {
+                  const payload = await fetchJson<{ bars?: Array<MarketBar & { closed?: boolean }> }>(`${apiUrl}/market/binance/candles/${encodeURIComponent(candidate.symbol)}?interval=1m&limit=${isCombinedScan ? 1001 : 481}`, {
+                    headers: auth.accessToken ? { Authorization: `Bearer ${auth.accessToken}` } : {},
+                    credentials: 'include',
+                  });
+                  bars = (Array.isArray(payload.bars) ? payload.bars : [])
+                    .filter(bar => bar.closed !== false && bar.time <= lastClosedCandleTime && Number.isFinite(bar.time) && Number.isFinite(bar.open) && Number.isFinite(bar.high) && Number.isFinite(bar.low) && Number.isFinite(bar.close))
+                    .slice(-minimumBars)
+                    .map(({ time, open, high, low, close }) => ({ time, open, high, low, close }));
+                }
                 if (!bars.length) throw new Error(`No hay velas cerradas para ${candidate.symbol}.`);
-                await cacheBars(candidate.symbol, '1m', bars);
+                if (!cachedBarsAreFresh) await cacheBars(candidate.symbol, '1m', bars);
                 loadedBarsBySymbol[candidate.symbol] = bars;
-                if (active) setManualScannerBarsBySymbol(current => ({ ...current, [candidate.symbol]: bars }));
               } catch (error) {
                 failedSymbols.push({ symbol: candidate.symbol, message: error instanceof Error ? error.message : 'Error de red' });
-                if (active) setManualScannerBarsBySymbol(current => ({ ...current, [candidate.symbol]: [] }));
+                loadedBarsBySymbol[candidate.symbol] = [];
               } finally {
                 completedSymbols.push(candidate.symbol);
                 if (active) setScannerAnalysisProgress({ completed: completedSymbols.length, total: savedUniverse.length, phase: 'HISTORIAL', currentSymbol: undefined, completedSymbols: [...completedSymbols] });
@@ -2240,9 +2270,11 @@ function Workspace() {
             }
           };
           await Promise.all(Array.from({ length: Math.min(4, savedUniverse.length) }, () => worker()));
+          if (active) setManualScannerBarsBySymbol(loadedBarsBySymbol);
           if (active && manualScanMode === 'combined') {
             const requestedWindow = manualCombinedWindowRef.current;
             const optimizedTargets: Record<string, number> = {};
+            const combinedResults: Record<string, ManualScannerCombinedResult> = {};
             const completedCombined: string[] = [];
             setScannerAnalysisProgress({ completed: 0, total: savedUniverse.length, phase: 'BACK/FWD', currentSymbol: undefined, completedSymbols: [] });
             for (const candidate of savedUniverse) {
@@ -2272,26 +2304,44 @@ function Workspace() {
                   if (active) setScannerAnalysisProgress({ completed: completedCombined.length, total: savedUniverse.length, phase: 'BACK/FWD', currentSymbol: undefined, completedSymbols: [...completedCombined] });
                   continue;
                 }
-                const result = await analyzeManualTrackerForwardAtCut(
-                  bars,
+                const leverage = candidate.leverage ?? manualTrackerLeverage;
+                const signature = manualCombinedCacheSignature(bars, {
                   startIndex,
-                  finishIndex,
+                  cutIndex: finishIndex,
                   forwardStartIndex,
-                  forwardFinishIndex,
-                  manualTrackerEffectivePeriod,
-                  manualTrackerStopPercent,
-                  candidate.leverage ?? manualTrackerLeverage,
-                  () => !active,
-                );
-                const combined: ManualScannerCombinedResult = {
-                  ...result,
-                  symbol: candidate.symbol,
-                  startTime: Number(bars[startIndex]?.time ?? requestedWindow.startTime),
-                  forwardStartTime: Number(bars[forwardStartIndex]?.time ?? requestedWindow.forwardStartTime),
-                  forwardEndTime: Number(bars[forwardFinishIndex]?.time ?? requestedWindow.forwardFinishTime),
-                };
+                  forwardEndIndex: forwardFinishIndex,
+                  period: manualTrackerEffectivePeriod,
+                  stop: manualTrackerStopPercent,
+                  leverage,
+                });
+                const cacheKey = `manual-tp-forward-v1:${candidate.symbol}`;
+                const cached = await readCachedAnalysis<{ signature: string; result: ManualScannerCombinedResult }>(cacheKey, 48 * 60 * 60 * 1000);
+                let combined: ManualScannerCombinedResult;
+                if (cached?.signature === signature) {
+                  combined = cached.result;
+                } else {
+                  const result = await analyzeManualTrackerForwardAtCut(
+                    bars,
+                    startIndex,
+                    finishIndex,
+                    forwardStartIndex,
+                    forwardFinishIndex,
+                    manualTrackerEffectivePeriod,
+                    manualTrackerStopPercent,
+                    leverage,
+                    () => !active,
+                  );
+                  combined = {
+                    ...result,
+                    symbol: candidate.symbol,
+                    startTime: Number(bars[startIndex]?.time ?? requestedWindow.startTime),
+                    forwardStartTime: Number(bars[forwardStartIndex]?.time ?? requestedWindow.forwardStartTime),
+                    forwardEndTime: Number(bars[forwardFinishIndex]?.time ?? requestedWindow.forwardFinishTime),
+                  };
+                  if (active) await cacheAnalysis(cacheKey, { signature, result: combined });
+                }
                 if (combined.targetPercent != null) optimizedTargets[candidate.symbol] = combined.targetPercent;
-                if (active) setManualCombinedScanResultsBySymbol(current => ({ ...current, [candidate.symbol]: combined }));
+                combinedResults[candidate.symbol] = combined;
               } else if (bars.length <= manualTrackerEffectivePeriod) {
                 if (!failedSymbols.some(failure => failure.symbol === candidate.symbol)) skippedSymbols.push(`${candidate.symbol} (historial insuficiente para N=${manualTrackerEffectivePeriod})`);
               } else {
@@ -2300,6 +2350,7 @@ function Workspace() {
               completedCombined.push(candidate.symbol);
               if (active) setScannerAnalysisProgress({ completed: completedCombined.length, total: savedUniverse.length, phase: 'BACK/FWD', currentSymbol: undefined, completedSymbols: [...completedCombined] });
             }
+            if (active) setManualCombinedScanResultsBySymbol(current => ({ ...current, ...combinedResults }));
             if (active && Object.keys(optimizedTargets).length) {
               setManualTrackerOptimalTargetsBySymbol(current => ({ ...current, ...optimizedTargets }));
               setManualTrackerTargetsBySymbol(current => {
