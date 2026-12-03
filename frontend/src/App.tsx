@@ -248,7 +248,7 @@ type ManualTrackerCutResult = {
   forwardOperationDetails: TrackerVirtualOperation[];
   forwardWinRate: number;
   forwardMaxDrawdownPercent: number | null;
-  status: 'READY' | 'NOT_ENOUGH_HISTORY' | 'NO_CALIBRATION_OPERATIONS' | 'NO_FORWARD_OPERATIONS';
+  status: 'READY' | 'NOT_ENOUGH_HISTORY' | 'NO_CALIBRATION_OPERATIONS' | 'NO_FORWARD_OPERATIONS' | 'SCAN_ERROR';
 };
 type ManualScannerCombinedResult = ManualTrackerCutResult & {
   symbol: string;
@@ -256,6 +256,37 @@ type ManualScannerCombinedResult = ManualTrackerCutResult & {
   forwardStartTime: number;
   forwardEndTime: number;
 };
+
+function emptyManualScannerCombinedResult(
+  symbol: string,
+  startTime: number,
+  cutTime: number,
+  status: 'NOT_ENOUGH_HISTORY' | 'SCAN_ERROR',
+): ManualScannerCombinedResult {
+  return {
+    symbol,
+    startTime,
+    cutTime,
+    forwardStartTime: cutTime,
+    forwardEndTime: cutTime,
+    targetPercent: null,
+    calibrationPnl: null,
+    calibrationFinalBalance: null,
+    calibrationOperations: 0,
+    calibrationWins: 0,
+    calibrationLosses: 0,
+    calibrationOperationDetails: [],
+    forwardPnl: null,
+    forwardFinalBalance: null,
+    forwardOperations: 0,
+    forwardWins: 0,
+    forwardLosses: 0,
+    forwardOperationDetails: [],
+    forwardWinRate: 0,
+    forwardMaxDrawdownPercent: null,
+    status,
+  };
+}
 
 function manualCombinedCacheSignature(
   bars: MarketBar[],
@@ -2320,6 +2351,7 @@ function Workspace() {
                   }
                 } catch (error) {
                   failedSymbols.push({ symbol: candidate.symbol, message: error instanceof Error ? error.message : 'Falló el cálculo Back/Forward' });
+                  if (active) setManualCombinedScanResultsBySymbol(current => ({ ...current, [candidate.symbol]: emptyManualScannerCombinedResult(candidate.symbol, Number(bars[startIndex]?.time ?? requestedWindow.startTime), Number(bars[finishIndex]?.time ?? requestedWindow.finishTime), 'SCAN_ERROR') }));
                   completedCombined.push(candidate.symbol);
                   if (active) setScannerAnalysisProgress({ completed: completedCombined.length, total: savedUniverse.length, phase: 'BACK/FWD', currentSymbol: undefined, completedSymbols: [...completedCombined] });
                   continue;
@@ -2331,8 +2363,10 @@ function Workspace() {
                 if (active) setManualCombinedScanResultsBySymbol(current => ({ ...current, [candidate.symbol]: combined }));
               } else if (bars.length <= manualTrackerEffectivePeriod) {
                 if (!failedSymbols.some(failure => failure.symbol === candidate.symbol)) skippedSymbols.push(`${candidate.symbol} (historial insuficiente para N=${manualTrackerEffectivePeriod})`);
+                if (active) setManualCombinedScanResultsBySymbol(current => ({ ...current, [candidate.symbol]: emptyManualScannerCombinedResult(candidate.symbol, requestedWindow.startTime, requestedWindow.finishTime, failedSymbols.some(failure => failure.symbol === candidate.symbol) ? 'SCAN_ERROR' : 'NOT_ENOUGH_HISTORY') }));
               } else {
                 skippedSymbols.push(`${candidate.symbol} (marcadores Back fuera del historial o ventana demasiado corta)`);
+                if (active) setManualCombinedScanResultsBySymbol(current => ({ ...current, [candidate.symbol]: emptyManualScannerCombinedResult(candidate.symbol, requestedWindow.startTime, requestedWindow.finishTime, 'NOT_ENOUGH_HISTORY') }));
               }
               completedCombined.push(candidate.symbol);
               if (active) setScannerAnalysisProgress({ completed: completedCombined.length, total: savedUniverse.length, phase: 'BACK/FWD', currentSymbol: undefined, completedSymbols: [...completedCombined] });
@@ -5243,8 +5277,8 @@ function Workspace() {
   const manualScanProgressDetails = `${scannerAnalysisProgress.phase ?? 'SCAN'} · ${scannerAnalysisProgress.completed}/${scannerAnalysisProgress.total}${scannerAnalysisProgress.currentSymbol ? ` · ${scannerAnalysisProgress.currentSymbol}` : ''}${scannerAnalysisProgress.completedSymbols?.length ? ` · CONTADOS: ${scannerAnalysisProgress.completedSymbols.join(', ')}` : ''}`;
   const manualScannerChips = showManualTracker && broker === 'binance' ? <div className="manual-scanner-status">
     <button type="button" className="manual-scanner-run" disabled={activeMarketLoading} aria-label="Volver a escanear liquidez y recalcular Tracker Manual en todos los símbolos" title={`Vuelve a consultar liquidez y ejecuta el Tracker Manual con los parámetros actuales. ${manualScanProgressDetails}`} onClick={() => { manualScanModeRef.current = 'manual'; setScannerAnalysisProgress({ completed: 0, total: 0, phase: 'LIQUIDEZ', completedSymbols: [] }); setScannerRefreshRequest(value => value + 1); }}>{activeMarketLoading ? `${scannerAnalysisProgress.phase ?? 'SCAN'} ${scannerAnalysisProgress.completed}/${scannerAnalysisProgress.total}${scannerAnalysisProgress.currentSymbol ? ` · ${scannerAnalysisProgress.currentSymbol}` : ''}` : '↻ SCAN MANUAL'}</button>
-    <button type="button" className="manual-scanner-run manual-scanner-run-auto" disabled={activeMarketLoading || !symbolHistoryReady || !committedManualForwardStartTime || !committedManualForwardCutTime} aria-label="Optimizar TP Back y recalcular el Forward" title={`Recalcula el universo líquido con Back ${manualForwardBackHours.toFixed(1)}h y Forward ${manualForwardEvaluationHours.toFixed(1)}h. Usa Start Back y la frontera Finish Back / Start Forward del gráfico; las ventanas se recalculan al soltar los marcadores. ${manualScanProgressDetails}`} onClick={() => { if (!symbolHistoryReady || !committedManualForwardStartTime || !committedManualForwardCutTime) return; manualCombinedWindowRef.current = { startTime: committedManualForwardStartTime, finishTime: committedManualForwardCutTime }; setManualCombinedScanResultsBySymbol({}); manualScanModeRef.current = 'combined'; setScannerAnalysisProgress({ completed: 0, total: 0, phase: 'LIQUIDEZ', completedSymbols: [] }); setScannerRefreshRequest(value => value + 1); }}>{activeMarketLoading ? `${scannerAnalysisProgress.phase ?? 'BACK/FWD'} ${scannerAnalysisProgress.completed}/${scannerAnalysisProgress.total}${scannerAnalysisProgress.currentSymbol ? ` · ${scannerAnalysisProgress.currentSymbol}` : ''}` : '✦ SCAN TP · BACK + FWD'}</button>
-    <div className="manual-scanner-chips" aria-label="Resultados de Scan Auto por símbolo">{manualScannerCardsByResult.map(candidate => { const candidateSymbol = candidate.symbol; const result = manualScannerResultsBySymbol[candidateSymbol]; const counted = scannerAnalysisProgress.completedSymbols?.includes(candidateSymbol) ?? false; const processing = scannerAnalysisProgress.currentSymbol === candidateSymbol && activeMarketLoading; const resultClass = result == null ? '' : result.pnl > 0 ? 'manual-scanner-chip-positive' : result.pnl < 0 ? 'manual-scanner-chip-negative' : ''; const resultLabel = result == null ? '—' : `${result.pnl >= 0 ? '+' : ''}${result.pnl.toFixed(2)} USDT`; const title = `${result == null ? `${candidateSymbol} · Ejecuta un scan para calcular sus resultados` : `${candidateSymbol} · Scan Auto/Back · PNL ${result.pnl >= 0 ? '+' : ''}${result.pnl.toFixed(4)} USDT · ${result.operations} ops (${result.wins}W/${result.losses}L) · ${result.bars} velas. Clic para ver estas operaciones en el gráfico.`}${counted ? ' · CONTABILIZADO' : ''}${processing ? ' · EN PROCESO' : ''}`; return <button key={candidateSymbol} type="button" className={`manual-scanner-chip ${candidateSymbol === symbol ? 'manual-scanner-chip-active' : ''} ${resultClass} ${counted ? 'manual-scanner-chip-counted' : ''} ${processing ? 'manual-scanner-chip-processing' : ''}`} aria-pressed={candidateSymbol === symbol} title={title} onClick={() => selectManualScannerSymbol(candidateSymbol)}><b>{candidateSymbol}</b><span>{resultLabel}</span>{counted && <em aria-label="Contabilizado">✓</em>}{processing && <em aria-label="En proceso">…</em>}</button>; })}</div>
+    <button type="button" className="manual-scanner-run manual-scanner-run-auto" disabled={activeMarketLoading || !symbolHistoryReady || !committedManualForwardStartTime || !committedManualForwardCutTime} aria-label="Optimizar TP Back y recalcular el Forward" title={`Recalcula el universo líquido con Back ${manualForwardBackHours.toFixed(1)}h y Forward ${manualForwardEvaluationHours.toFixed(1)}h. Usa Start Back y la frontera Finish Back / Start Forward del gráfico; las ventanas se recalculan al soltar los marcadores. ${manualScanProgressDetails}`} onClick={() => { if (!symbolHistoryReady || !committedManualForwardStartTime || !committedManualForwardCutTime) return; manualCombinedWindowRef.current = { startTime: committedManualForwardStartTime, finishTime: committedManualForwardCutTime }; manualScanModeRef.current = 'combined'; setScannerAnalysisProgress({ completed: 0, total: 0, phase: 'LIQUIDEZ', completedSymbols: [] }); setScannerRefreshRequest(value => value + 1); }}>{activeMarketLoading ? `${scannerAnalysisProgress.phase ?? 'BACK/FWD'} ${scannerAnalysisProgress.completed}/${scannerAnalysisProgress.total}${scannerAnalysisProgress.currentSymbol ? ` · ${scannerAnalysisProgress.currentSymbol}` : ''}` : '✦ SCAN TP · BACK + FWD'}</button>
+    <div className="manual-scanner-chips" aria-label="Resultados de Scan Auto por símbolo">{manualScannerCardsByResult.map(candidate => { const candidateSymbol = candidate.symbol; const result = manualScannerResultsBySymbol[candidateSymbol]; const combined = manualCombinedScanResultsBySymbol[candidateSymbol]; const counted = scannerAnalysisProgress.completedSymbols?.includes(candidateSymbol) ?? false; const processing = scannerAnalysisProgress.currentSymbol === candidateSymbol && activeMarketLoading; const resultClass = result == null ? '' : result.pnl > 0 ? 'manual-scanner-chip-positive' : result.pnl < 0 ? 'manual-scanner-chip-negative' : ''; const resultLabel = result == null ? combined?.status === 'NO_CALIBRATION_OPERATIONS' ? 'SIN OPS' : combined?.status === 'NOT_ENOUGH_HISTORY' ? 'VENTANA CORTA' : combined?.status === 'SCAN_ERROR' ? 'ERROR' : '—' : `${result.pnl >= 0 ? '+' : ''}${result.pnl.toFixed(2)} USDT`; const title = `${result == null ? combined?.status === 'NO_CALIBRATION_OPERATIONS' ? `${candidateSymbol} · Scan completado: no hubo operaciones cerradas en Back (${formatManualStudyDuration((combined.cutTime - combined.startTime) / 3600)}).` : combined?.status === 'NOT_ENOUGH_HISTORY' ? `${candidateSymbol} · La ventana Back es demasiado corta o quedó fuera del historial descargado.` : combined?.status === 'SCAN_ERROR' ? `${candidateSymbol} · Falló la descarga o el cálculo; revisa el mensaje de estado y vuelve a escanear.` : `${candidateSymbol} · Ejecuta un scan para calcular sus resultados` : `${candidateSymbol} · Scan Auto/Back · PNL ${result.pnl >= 0 ? '+' : ''}${result.pnl.toFixed(4)} USDT · ${result.operations} ops (${result.wins}W/${result.losses}L) · ${result.bars} velas. Clic para ver estas operaciones en el gráfico.`}${counted ? ' · CONTABILIZADO' : ''}${processing ? ' · EN PROCESO' : ''}`; return <button key={candidateSymbol} type="button" className={`manual-scanner-chip ${candidateSymbol === symbol ? 'manual-scanner-chip-active' : ''} ${resultClass} ${counted ? 'manual-scanner-chip-counted' : ''} ${processing ? 'manual-scanner-chip-processing' : ''}`} aria-pressed={candidateSymbol === symbol} title={title} onClick={() => selectManualScannerSymbol(candidateSymbol)}><b>{candidateSymbol}</b><span>{resultLabel}</span>{counted && <em aria-label="Contabilizado">✓</em>}{processing && <em aria-label="En proceso">…</em>}</button>; })}</div>
   </div> : null;
   const manualTrackerStatusBar = showManualTracker ? manualScannerChips : null;
   const statusBarMessage = paperSyncError || binanceLeverageError || activeMarketError || productionWorkerError;
@@ -5503,7 +5537,7 @@ function Workspace() {
   const manualTrackerForwardPanel = showManualTracker && manualCombinedRows.length ? <section className="manual-forward-panel" aria-label="Resultados combinados de optimización y forward">
     <header className="manual-forward-heading"><strong>SCAN TP · BACK {manualCombinedBackHours == null ? '—' : formatManualStudyDuration(manualCombinedBackHours)} + FORWARD {manualCombinedForwardHours == null ? '—' : formatManualStudyDuration(manualCombinedForwardHours)}</strong><small>El TP se optimiza únicamente en Back; Forward evalúa las señales con balance reiniciado a 100 USDT. La línea compartida Finish Back / Start Forward separa ambos tramos y recalcula sus resultados al soltarla.</small></header>
     <div className="manual-forward-summary"><article><small>PNL BACK · {manualCombinedBackRows.length} SÍMBOLOS CON OPERACIONES</small><strong className={manualCombinedBackRows.length ? manualCombinedTotalBackPnl >= 0 ? 'forward-positive' : 'forward-negative' : ''}>{manualCombinedBackRows.length ? `${manualCombinedTotalBackPnl >= 0 ? '+' : ''}${manualCombinedTotalBackPnl.toFixed(2)} USDT` : '—'}</strong><em>Mismo resultado que los chips del scan</em></article><article><small>BACK + FORWARD POR SÍMBOLO</small><strong>{manualCombinedBackHours == null || manualCombinedForwardHours == null ? '—' : `${formatManualStudyDuration(manualCombinedBackHours)} + ${formatManualStudyDuration(manualCombinedForwardHours)}`}</strong><em>Ventanas seleccionadas en el gráfico</em></article></div>
-    <div className="manual-forward-table-scroll"><table className="manual-forward-table"><thead><tr><th>Símbolo</th><th>TP optimizado</th><th>Ops cal. W/L</th><th>PNL cal.</th><th>Balance final Back</th><th>Ops FWD W/L</th><th>PNL forward</th><th>Balance final Forward</th><th>Win rate</th><th>Max DD</th><th>Estado</th></tr></thead><tbody>{manualCombinedRows.map(row => <tr key={row.symbol}><td>{row.symbol}</td><td>{row.targetPercent == null ? '—' : `${row.targetPercent.toFixed(2)}%`}</td><td>{row.calibrationOperations} · {row.calibrationWins}/{row.calibrationLosses}</td><td className={row.calibrationPnl == null ? '' : row.calibrationPnl >= 0 ? 'forward-positive' : 'forward-negative'}>{row.calibrationPnl == null ? '—' : `${row.calibrationPnl >= 0 ? '+' : ''}${row.calibrationPnl.toFixed(2)}`}</td><td>{row.calibrationFinalBalance == null ? '—' : `${row.calibrationFinalBalance.toFixed(2)} USDT`}</td><td>{row.forwardOperations} · {row.forwardWins}/{row.forwardLosses}</td><td className={row.forwardPnl == null ? '' : row.forwardPnl >= 0 ? 'forward-positive' : 'forward-negative'}>{row.forwardPnl == null ? '—' : `${row.forwardPnl >= 0 ? '+' : ''}${row.forwardPnl.toFixed(2)}`}</td><td>{row.forwardFinalBalance == null ? '—' : `${row.forwardFinalBalance.toFixed(2)} USDT`}</td><td>{row.forwardOperations ? `${row.forwardWinRate.toFixed(1)}%` : '—'}</td><td>{row.forwardMaxDrawdownPercent == null ? '—' : `${row.forwardMaxDrawdownPercent.toFixed(2)}%`}</td><td>{row.status === 'READY' ? 'LISTO' : row.status === 'NO_CALIBRATION_OPERATIONS' ? 'SIN OPS CAL.' : row.status === 'NO_FORWARD_OPERATIONS' ? 'SIN OPS FWD.' : 'FALTA HISTORIAL'}</td></tr>)}</tbody></table></div>
+    <div className="manual-forward-table-scroll"><table className="manual-forward-table"><thead><tr><th>Símbolo</th><th>TP optimizado</th><th>Ops cal. W/L</th><th>PNL cal.</th><th>Balance final Back</th><th>Ops FWD W/L</th><th>PNL forward</th><th>Balance final Forward</th><th>Win rate</th><th>Max DD</th><th>Estado</th></tr></thead><tbody>{manualCombinedRows.map(row => <tr key={row.symbol}><td>{row.symbol}</td><td>{row.targetPercent == null ? '—' : `${row.targetPercent.toFixed(2)}%`}</td><td>{row.calibrationOperations} · {row.calibrationWins}/{row.calibrationLosses}</td><td className={row.calibrationPnl == null ? '' : row.calibrationPnl >= 0 ? 'forward-positive' : 'forward-negative'}>{row.calibrationPnl == null ? '—' : `${row.calibrationPnl >= 0 ? '+' : ''}${row.calibrationPnl.toFixed(2)}`}</td><td>{row.calibrationFinalBalance == null ? '—' : `${row.calibrationFinalBalance.toFixed(2)} USDT`}</td><td>{row.forwardOperations} · {row.forwardWins}/{row.forwardLosses}</td><td className={row.forwardPnl == null ? '' : row.forwardPnl >= 0 ? 'forward-positive' : 'forward-negative'}>{row.forwardPnl == null ? '—' : `${row.forwardPnl >= 0 ? '+' : ''}${row.forwardPnl.toFixed(2)}`}</td><td>{row.forwardFinalBalance == null ? '—' : `${row.forwardFinalBalance.toFixed(2)} USDT`}</td><td>{row.forwardOperations ? `${row.forwardWinRate.toFixed(1)}%` : '—'}</td><td>{row.forwardMaxDrawdownPercent == null ? '—' : `${row.forwardMaxDrawdownPercent.toFixed(2)}%`}</td><td>{row.status === 'READY' ? 'LISTO' : row.status === 'NO_CALIBRATION_OPERATIONS' ? 'SIN OPS CAL.' : row.status === 'NO_FORWARD_OPERATIONS' ? 'SIN OPS FWD.' : row.status === 'SCAN_ERROR' ? 'ERROR' : 'FALTA HISTORIAL'}</td></tr>)}</tbody></table></div>
   </section> : null;
   const selectedManualBackScan = manualCombinedScanResultsBySymbol[symbol] ?? null;
   const selectedSymbolScannerBack = selectedManualBackScan?.calibrationPnl ?? null;
