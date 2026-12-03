@@ -6,6 +6,7 @@ import LabWindow, { type LabRecommendations } from './LabWindow';
 import { cacheAnalysis, cacheBars, preloadRecentBars, readCachedAnalysis, readCachedBars, requestRecentBars, type MarketBar } from './marketData';
 import { calculateDailyTimeWindow, calculateHeikinAshi, calculateHeikinAshiBar, calculateRsi, calculateSslChannel, calculateTrackerCloseReason, calculateTrackerLevels, calculateTrackerSignal, calculateWickExtensions, IncrementalIndicatorSeries } from './indicators';
 import { tradingCosts, tradingCostRate } from './tradingCosts';
+import { resolveManualScanWindow } from './manualScanWindow';
 import { Profiling, type ProfilingSnapshot } from './profiling';
 import './styles.css';
 
@@ -2059,7 +2060,7 @@ function Workspace() {
   });
   const [scannerRefreshRequest, setScannerRefreshRequest] = useState(0);
   const manualScanModeRef = useRef<'manual' | 'combined' | null>(null);
-  const manualCombinedWindowRef = useRef<{ startTime: number; finishTime: number; forwardStartTime: number; forwardFinishTime: number }>({ startTime: 0, finishTime: 0, forwardStartTime: 0, forwardFinishTime: 0 });
+  const manualCombinedWindowRef = useRef<{ startTime: number; finishTime: number }>({ startTime: 0, finishTime: 0 });
   const [manualScannerBarsBySymbol, setManualScannerBarsBySymbol] = useState<Record<string, MarketBar[]>>({});
   const manualScannerBarsBySymbolRef = useRef(manualScannerBarsBySymbol);
   manualScannerBarsBySymbolRef.current = manualScannerBarsBySymbol;
@@ -2279,30 +2280,13 @@ function Workspace() {
             for (const candidate of savedUniverse) {
               const bars = loadedBarsBySymbol[candidate.symbol] ?? [];
               if (active) setScannerAnalysisProgress({ completed: completedCombined.length, total: savedUniverse.length, phase: 'BACK/FWD', currentSymbol: candidate.symbol, completedSymbols: [...completedCombined] });
-              const nearestIndex = (time: number) => bars.reduce((best, bar, index) => Math.abs(Number(bar.time) - time) < Math.abs(Number(bars[best]?.time ?? Infinity) - time) ? index : best, 0);
-              if (bars.length > manualTrackerEffectivePeriod && requestedWindow.startTime > 0 && requestedWindow.finishTime > requestedWindow.startTime && requestedWindow.forwardStartTime === requestedWindow.finishTime && requestedWindow.forwardFinishTime >= requestedWindow.forwardStartTime) {
-                const startIndex = nearestIndex(requestedWindow.startTime);
-                const finishIndex = nearestIndex(requestedWindow.finishTime);
-                const forwardStartIndex = nearestIndex(requestedWindow.forwardStartTime);
-                const forwardFinishIndex = nearestIndex(requestedWindow.forwardFinishTime);
-                if (finishIndex - startIndex < manualForwardMinimumSegmentBars(manualTrackerEffectivePeriod)) {
-                  skippedSymbols.push(`${candidate.symbol} (Back demasiado corto para N=${manualTrackerEffectivePeriod})`);
-                  completedCombined.push(candidate.symbol);
-                  if (active) setScannerAnalysisProgress({ completed: completedCombined.length, total: savedUniverse.length, phase: 'BACK/FWD', currentSymbol: undefined, completedSymbols: [...completedCombined] });
-                  continue;
-                }
-                const markersAvailable = [
-                  [startIndex, requestedWindow.startTime],
-                  [finishIndex, requestedWindow.finishTime],
-                  [forwardStartIndex, requestedWindow.forwardStartTime],
-                  [forwardFinishIndex, requestedWindow.forwardFinishTime],
-                ].every(([index, time]) => Math.abs(Number(bars[Number(index)]?.time ?? 0) - Number(time)) <= 60);
-                if (!markersAvailable) {
-                  skippedSymbols.push(`${candidate.symbol} (marcadores fuera del historial cargado)`);
-                  completedCombined.push(candidate.symbol);
-                  if (active) setScannerAnalysisProgress({ completed: completedCombined.length, total: savedUniverse.length, phase: 'BACK/FWD', currentSymbol: undefined, completedSymbols: [...completedCombined] });
-                  continue;
-                }
+              const resolvedWindow = resolveManualScanWindow(
+                bars,
+                requestedWindow,
+                manualForwardMinimumSegmentBars(manualTrackerEffectivePeriod),
+              );
+              if (resolvedWindow) {
+                const { startIndex, cutIndex: finishIndex, forwardStartIndex, forwardEndIndex: forwardFinishIndex } = resolvedWindow;
                 const leverage = candidate.leverage ?? manualTrackerLeverage;
                 const signature = manualCombinedCacheSignature(bars, {
                   startIndex,
@@ -2335,8 +2319,8 @@ function Workspace() {
                       ...result,
                       symbol: candidate.symbol,
                       startTime: Number(bars[startIndex]?.time ?? requestedWindow.startTime),
-                      forwardStartTime: Number(bars[forwardStartIndex]?.time ?? requestedWindow.forwardStartTime),
-                      forwardEndTime: Number(bars[forwardFinishIndex]?.time ?? requestedWindow.forwardFinishTime),
+                      forwardStartTime: Number(bars[forwardStartIndex]?.time ?? requestedWindow.finishTime),
+                      forwardEndTime: Number(bars[forwardFinishIndex]?.time ?? requestedWindow.finishTime),
                     };
                     if (active) await cacheAnalysis(cacheKey, { signature, result: combined });
                   }
@@ -2354,7 +2338,7 @@ function Workspace() {
               } else if (bars.length <= manualTrackerEffectivePeriod) {
                 if (!failedSymbols.some(failure => failure.symbol === candidate.symbol)) skippedSymbols.push(`${candidate.symbol} (historial insuficiente para N=${manualTrackerEffectivePeriod})`);
               } else {
-                skippedSymbols.push(`${candidate.symbol} (ventana Back/Forward inválida)`);
+                skippedSymbols.push(`${candidate.symbol} (marcadores Back fuera del historial o ventana demasiado corta)`);
               }
               completedCombined.push(candidate.symbol);
               if (active) setScannerAnalysisProgress({ completed: completedCombined.length, total: savedUniverse.length, phase: 'BACK/FWD', currentSymbol: undefined, completedSymbols: [...completedCombined] });
@@ -5260,7 +5244,7 @@ function Workspace() {
   const manualScanProgressDetails = `${scannerAnalysisProgress.phase ?? 'SCAN'} · ${scannerAnalysisProgress.completed}/${scannerAnalysisProgress.total}${scannerAnalysisProgress.currentSymbol ? ` · ${scannerAnalysisProgress.currentSymbol}` : ''}${scannerAnalysisProgress.completedSymbols?.length ? ` · CONTADOS: ${scannerAnalysisProgress.completedSymbols.join(', ')}` : ''}`;
   const manualScannerChips = showManualTracker && broker === 'binance' ? <div className="manual-scanner-status">
     <button type="button" className="manual-scanner-run" disabled={activeMarketLoading} aria-label="Volver a escanear liquidez y recalcular Tracker Manual en todos los símbolos" title={`Vuelve a consultar liquidez y ejecuta el Tracker Manual con los parámetros actuales. ${manualScanProgressDetails}`} onClick={() => { manualScanModeRef.current = 'manual'; setScannerAnalysisProgress({ completed: 0, total: 0, phase: 'LIQUIDEZ', completedSymbols: [] }); setScannerRefreshRequest(value => value + 1); }}>{activeMarketLoading ? `${scannerAnalysisProgress.phase ?? 'SCAN'} ${scannerAnalysisProgress.completed}/${scannerAnalysisProgress.total}${scannerAnalysisProgress.currentSymbol ? ` · ${scannerAnalysisProgress.currentSymbol}` : ''}` : '↻ SCAN MANUAL'}</button>
-    <button type="button" className="manual-scanner-run manual-scanner-run-auto" disabled={activeMarketLoading} aria-label="Optimizar TP Back y recalcular el Forward" title={`Recalcula el universo líquido con Back ${manualForwardBackHours.toFixed(1)}h y Forward ${manualForwardEvaluationHours.toFixed(1)}h. Usa Start Back y la frontera Finish Back / Start Forward del gráfico; las ventanas se recalculan al soltar los marcadores. ${manualScanProgressDetails}`} onClick={() => { manualCombinedWindowRef.current = { startTime: committedManualForwardStartTime, finishTime: committedManualForwardCutTime, forwardStartTime: committedManualForwardTestStartTime, forwardFinishTime: committedManualForwardTestFinishTime }; manualScanModeRef.current = 'combined'; setScannerAnalysisProgress({ completed: 0, total: 0, phase: 'LIQUIDEZ', completedSymbols: [] }); setScannerRefreshRequest(value => value + 1); }}>{activeMarketLoading ? `${scannerAnalysisProgress.phase ?? 'BACK/FWD'} ${scannerAnalysisProgress.completed}/${scannerAnalysisProgress.total}${scannerAnalysisProgress.currentSymbol ? ` · ${scannerAnalysisProgress.currentSymbol}` : ''}` : '✦ SCAN TP · BACK + FWD'}</button>
+    <button type="button" className="manual-scanner-run manual-scanner-run-auto" disabled={activeMarketLoading || !symbolHistoryReady || !committedManualForwardStartTime || !committedManualForwardCutTime} aria-label="Optimizar TP Back y recalcular el Forward" title={`Recalcula el universo líquido con Back ${manualForwardBackHours.toFixed(1)}h y Forward ${manualForwardEvaluationHours.toFixed(1)}h. Usa Start Back y la frontera Finish Back / Start Forward del gráfico; las ventanas se recalculan al soltar los marcadores. ${manualScanProgressDetails}`} onClick={() => { if (!symbolHistoryReady || !committedManualForwardStartTime || !committedManualForwardCutTime) return; manualCombinedWindowRef.current = { startTime: committedManualForwardStartTime, finishTime: committedManualForwardCutTime }; setManualCombinedScanResultsBySymbol({}); manualScanModeRef.current = 'combined'; setScannerAnalysisProgress({ completed: 0, total: 0, phase: 'LIQUIDEZ', completedSymbols: [] }); setScannerRefreshRequest(value => value + 1); }}>{activeMarketLoading ? `${scannerAnalysisProgress.phase ?? 'BACK/FWD'} ${scannerAnalysisProgress.completed}/${scannerAnalysisProgress.total}${scannerAnalysisProgress.currentSymbol ? ` · ${scannerAnalysisProgress.currentSymbol}` : ''}` : '✦ SCAN TP · BACK + FWD'}</button>
     <div className="manual-scanner-chips" aria-label="Resultados de Scan Auto por símbolo">{manualScannerCardsByResult.map(candidate => { const candidateSymbol = candidate.symbol; const result = manualScannerResultsBySymbol[candidateSymbol]; const counted = scannerAnalysisProgress.completedSymbols?.includes(candidateSymbol) ?? false; const processing = scannerAnalysisProgress.currentSymbol === candidateSymbol && activeMarketLoading; const resultClass = result == null ? '' : result.pnl > 0 ? 'manual-scanner-chip-positive' : result.pnl < 0 ? 'manual-scanner-chip-negative' : ''; const resultLabel = result == null ? '—' : `${result.pnl >= 0 ? '+' : ''}${result.pnl.toFixed(2)} USDT`; const title = `${result == null ? `${candidateSymbol} · Ejecuta un scan para calcular sus resultados` : `${candidateSymbol} · Scan Auto/Back · PNL ${result.pnl >= 0 ? '+' : ''}${result.pnl.toFixed(4)} USDT · ${result.operations} ops (${result.wins}W/${result.losses}L) · ${result.bars} velas. Clic para ver estas operaciones en el gráfico.`}${counted ? ' · CONTABILIZADO' : ''}${processing ? ' · EN PROCESO' : ''}`; return <button key={candidateSymbol} type="button" className={`manual-scanner-chip ${candidateSymbol === symbol ? 'manual-scanner-chip-active' : ''} ${resultClass} ${counted ? 'manual-scanner-chip-counted' : ''} ${processing ? 'manual-scanner-chip-processing' : ''}`} aria-pressed={candidateSymbol === symbol} title={title} onClick={() => selectManualScannerSymbol(candidateSymbol)}><b>{candidateSymbol}</b><span>{resultLabel}</span>{counted && <em aria-label="Contabilizado">✓</em>}{processing && <em aria-label="En proceso">…</em>}</button>; })}</div>
   </div> : null;
   const manualTrackerStatusBar = showManualTracker ? manualScannerChips : null;
