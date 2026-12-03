@@ -789,6 +789,81 @@ function ManualTpEquityChart({ points, selectedTargetPercent, selectedEquity }: 
   </div>;
 }
 
+function ManualBalanceEquityChart({ operations }: { operations: TrackerVirtualOperation[] }) {
+  const [hovered, setHovered] = useState<{ index: number; balance: number; operation: TrackerVirtualOperation | null; left: number; top: number } | null>(null);
+  const width = 980;
+  const height = 220;
+  const padding = { top: 16, right: 24, bottom: 32, left: 66 };
+  const plotWidth = width - padding.left - padding.right;
+  const plotHeight = height - padding.top - padding.bottom;
+  const values = [MANUAL_TRACKER_INITIAL_BALANCE_USDT, ...operations.map(operation => operation.balanceAfter ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT)];
+  let minBalance = Math.min(...values);
+  let maxBalance = Math.max(...values);
+  if (maxBalance - minBalance < .01) {
+    minBalance -= 1;
+    maxBalance += 1;
+  } else {
+    const pad = (maxBalance - minBalance) * .08;
+    minBalance -= pad;
+    maxBalance += pad;
+  }
+  const xForIndex = (index: number) => padding.left + (index / Math.max(1, values.length - 1)) * plotWidth;
+  const yForBalance = (balance: number) => padding.top + ((maxBalance - balance) / (maxBalance - minBalance)) * plotHeight;
+  const linePoints = values.map((balance, index) => `${xForIndex(index).toFixed(2)},${yForBalance(balance).toFixed(2)}`).join(' ');
+  const finalBalance = values[values.length - 1] ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT;
+  const balanceClass = finalBalance >= MANUAL_TRACKER_INITIAL_BALANCE_USDT ? 'is-positive' : 'is-negative';
+  const handleHover = (event: PointerEvent<SVGSVGElement>) => {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    if (!bounds.width || !bounds.height) return;
+    const pointerX = (event.clientX - bounds.left) * width / bounds.width;
+    const pointerY = (event.clientY - bounds.top) * height / bounds.height;
+    if (pointerX < padding.left || pointerX > width - padding.right || pointerY < padding.top || pointerY > height - padding.bottom) {
+      setHovered(null);
+      return;
+    }
+    let nearestIndex = 0;
+    let nearestDistance = Number.POSITIVE_INFINITY;
+    values.forEach((balance, index) => {
+      const dx = (xForIndex(index) - pointerX) / plotWidth;
+      const dy = (yForBalance(balance) - pointerY) / plotHeight;
+      const distance = dx * dx + dy * dy;
+      if (distance < nearestDistance) {
+        nearestIndex = index;
+        nearestDistance = distance;
+      }
+    });
+    const left = Math.max(8, Math.min(bounds.width - 224, event.clientX - bounds.left + 14));
+    const top = Math.max(8, Math.min(bounds.height - 116, event.clientY - bounds.top - 16));
+    setHovered({ index: nearestIndex, balance: values[nearestIndex], operation: nearestIndex ? operations[nearestIndex - 1] ?? null : null, left, top });
+  };
+  const gridRows = 3;
+
+  return <div className="manual-balance-equity-chart-wrap">
+    <svg className="manual-balance-equity-chart" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label={`Curva cronológica de balance del Tracker Back con ${operations.length} operaciones cerradas`} onPointerMove={handleHover} onPointerLeave={() => setHovered(null)}>
+      {Array.from({ length: gridRows + 1 }, (_, row) => {
+        const fraction = row / gridRows;
+        const y = padding.top + fraction * plotHeight;
+        const value = maxBalance - fraction * (maxBalance - minBalance);
+        return <g key={`balance-equity-grid-${row}`}><line x1={padding.left} y1={y} x2={width - padding.right} y2={y} className="manual-balance-equity-gridline" /><text x={padding.left - 8} y={y + 4} textAnchor="end" className="manual-balance-equity-axis-label">{value.toFixed(0)}</text></g>;
+      })}
+      <line x1={padding.left} y1={yForBalance(MANUAL_TRACKER_INITIAL_BALANCE_USDT)} x2={width - padding.right} y2={yForBalance(MANUAL_TRACKER_INITIAL_BALANCE_USDT)} className="manual-balance-equity-initial-guide" />
+      <polyline points={linePoints} className={`manual-balance-equity-line ${balanceClass}`} />
+      {values.map((balance, index) => <circle key={`balance-equity-point-${index}`} cx={xForIndex(index)} cy={yForBalance(balance)} r={index === 0 ? 3.5 : 2} className={`manual-balance-equity-point ${index ? operations[index - 1]?.status === 'CLOSED - WIN' ? 'is-win' : 'is-loss' : 'is-initial'}`} />)}
+      {hovered && <><line x1={xForIndex(hovered.index)} y1={padding.top} x2={xForIndex(hovered.index)} y2={height - padding.bottom} className="manual-balance-equity-hover-guide" /><circle cx={xForIndex(hovered.index)} cy={yForBalance(hovered.balance)} r="5" className="manual-balance-equity-hover-point" /></>}
+      <text x={padding.left} y={height - 8} textAnchor="start" className="manual-balance-equity-axis-label">INICIO · 100</text>
+      <text x={width - padding.right} y={height - 8} textAnchor="end" className="manual-balance-equity-axis-label">{operations.length} OPS</text>
+      <text x="12" y={padding.top + plotHeight / 2} textAnchor="middle" transform={`rotate(-90 12 ${padding.top + plotHeight / 2})`} className="manual-balance-equity-axis-title">BALANCE / EQUITY · USDT</text>
+    </svg>
+    {hovered && <div className="manual-balance-equity-tooltip" style={{ left: hovered.left, top: hovered.top }} role="status">
+      <strong>{hovered.operation ? `OPERACIÓN ${hovered.index} · ${hovered.operation.side.toUpperCase()}` : 'BALANCE INICIAL'}</strong>
+      {hovered.operation && <span>Resultado <b className={hovered.operation.pnl >= 0 ? 'is-positive' : 'is-negative'}>{hovered.operation.status === 'CLOSED - WIN' ? 'WIN' : 'LOSS'} · {hovered.operation.pnl >= 0 ? '+' : ''}{hovered.operation.pnl.toFixed(4)} USDT</b></span>}
+      {hovered.operation && <span>Cierre <b>{new Date(hovered.operation.end.time * 1000).toLocaleString('es-MX', { timeZone: 'America/Cancun', hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short' })}</b></span>}
+      <span>Balance / equity <b>{hovered.balance.toFixed(4)} USDT</b></span>
+    </div>}
+    <div className="manual-balance-equity-legend"><span><i className={`manual-balance-equity-legend-line ${balanceClass}`} /> Balance/equity</span><span><i className="manual-balance-equity-legend-initial" /> Base {MANUAL_TRACKER_INITIAL_BALANCE_USDT.toFixed(2)} USDT</span><small>{operations.length} operaciones cerradas · Back</small></div>
+  </div>;
+}
+
 type ManualForwardCutMarker = 'start' | 'boundary';
 
 function ManualForwardCutIndicator({
@@ -5810,6 +5885,12 @@ function Workspace() {
     {currentManualTpEquityCurve?.error && <p className="manual-tp-equity-message">{currentManualTpEquityCurve.error}</p>}
     {currentManualTpEquityCurve?.points.length ? <ManualTpEquityChart points={currentManualTpEquityCurve.points} selectedTargetPercent={manualTrackerTargetPercent} selectedEquity={manualControlBalance} /> : null}
     {!currentManualTpEquityCurve?.loading && !currentManualTpEquityCurve?.error && !currentManualTpEquityCurve?.points.length && <p className="manual-tp-equity-message">Esperando velas cerradas del tramo Back.</p>}
+    <div className="manual-balance-equity-section">
+      <header><div><span>TRACKER MANUAL · BACK</span><strong>BALANCE / EQUITY POR OPERACIÓN · {symbol}</strong></div><small>TP {manualTrackerTargetPercent.toFixed(2)}% · BASE 100 USDT</small></header>
+      {manualTrackerOperations.some(operation => operation.closed)
+        ? <ManualBalanceEquityChart operations={manualTrackerOperations.filter(operation => operation.closed)} />
+        : <p className="manual-tp-equity-message">El tramo Back todavía no tiene operaciones cerradas.</p>}
+    </div>
   </section> : null;
   const manualForwardCutStatus = replayState.active
     ? 'Estudio pausado durante Replay.'
