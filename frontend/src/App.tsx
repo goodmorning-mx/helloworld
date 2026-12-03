@@ -2274,7 +2274,6 @@ function Workspace() {
           if (active && manualScanMode === 'combined') {
             const requestedWindow = manualCombinedWindowRef.current;
             const optimizedTargets: Record<string, number> = {};
-            const combinedResults: Record<string, ManualScannerCombinedResult> = {};
             const completedCombined: string[] = [];
             setScannerAnalysisProgress({ completed: 0, total: savedUniverse.length, phase: 'BACK/FWD', currentSymbol: undefined, completedSymbols: [] });
             for (const candidate of savedUniverse) {
@@ -2315,33 +2314,43 @@ function Workspace() {
                   leverage,
                 });
                 const cacheKey = `manual-tp-forward-v1:${candidate.symbol}`;
-                const cached = await readCachedAnalysis<{ signature: string; result: ManualScannerCombinedResult }>(cacheKey, 48 * 60 * 60 * 1000);
                 let combined: ManualScannerCombinedResult;
-                if (cached?.signature === signature) {
-                  combined = cached.result;
-                } else {
-                  const result = await analyzeManualTrackerForwardAtCut(
-                    bars,
-                    startIndex,
-                    finishIndex,
-                    forwardStartIndex,
-                    forwardFinishIndex,
-                    manualTrackerEffectivePeriod,
-                    manualTrackerStopPercent,
-                    leverage,
-                    () => !active,
-                  );
-                  combined = {
-                    ...result,
-                    symbol: candidate.symbol,
-                    startTime: Number(bars[startIndex]?.time ?? requestedWindow.startTime),
-                    forwardStartTime: Number(bars[forwardStartIndex]?.time ?? requestedWindow.forwardStartTime),
-                    forwardEndTime: Number(bars[forwardFinishIndex]?.time ?? requestedWindow.forwardFinishTime),
-                  };
-                  if (active) await cacheAnalysis(cacheKey, { signature, result: combined });
+                try {
+                  const cached = await readCachedAnalysis<{ signature: string; result: ManualScannerCombinedResult }>(cacheKey, 48 * 60 * 60 * 1000);
+                  if (cached?.signature === signature) {
+                    combined = cached.result;
+                  } else {
+                    const result = await analyzeManualTrackerForwardAtCut(
+                      bars,
+                      startIndex,
+                      finishIndex,
+                      forwardStartIndex,
+                      forwardFinishIndex,
+                      manualTrackerEffectivePeriod,
+                      manualTrackerStopPercent,
+                      leverage,
+                      () => !active,
+                    );
+                    combined = {
+                      ...result,
+                      symbol: candidate.symbol,
+                      startTime: Number(bars[startIndex]?.time ?? requestedWindow.startTime),
+                      forwardStartTime: Number(bars[forwardStartIndex]?.time ?? requestedWindow.forwardStartTime),
+                      forwardEndTime: Number(bars[forwardFinishIndex]?.time ?? requestedWindow.forwardFinishTime),
+                    };
+                    if (active) await cacheAnalysis(cacheKey, { signature, result: combined });
+                  }
+                } catch (error) {
+                  failedSymbols.push({ symbol: candidate.symbol, message: error instanceof Error ? error.message : 'Falló el cálculo Back/Forward' });
+                  completedCombined.push(candidate.symbol);
+                  if (active) setScannerAnalysisProgress({ completed: completedCombined.length, total: savedUniverse.length, phase: 'BACK/FWD', currentSymbol: undefined, completedSymbols: [...completedCombined] });
+                  continue;
                 }
                 if (combined.targetPercent != null) optimizedTargets[candidate.symbol] = combined.targetPercent;
-                combinedResults[candidate.symbol] = combined;
+                // Publish each symbol as soon as its Back/Forward result is
+                // ready so the Back value does not remain blank until the
+                // slowest symbol finishes the full universe.
+                if (active) setManualCombinedScanResultsBySymbol(current => ({ ...current, [candidate.symbol]: combined }));
               } else if (bars.length <= manualTrackerEffectivePeriod) {
                 if (!failedSymbols.some(failure => failure.symbol === candidate.symbol)) skippedSymbols.push(`${candidate.symbol} (historial insuficiente para N=${manualTrackerEffectivePeriod})`);
               } else {
@@ -2350,7 +2359,6 @@ function Workspace() {
               completedCombined.push(candidate.symbol);
               if (active) setScannerAnalysisProgress({ completed: completedCombined.length, total: savedUniverse.length, phase: 'BACK/FWD', currentSymbol: undefined, completedSymbols: [...completedCombined] });
             }
-            if (active) setManualCombinedScanResultsBySymbol(current => ({ ...current, ...combinedResults }));
             if (active && Object.keys(optimizedTargets).length) {
               setManualTrackerOptimalTargetsBySymbol(current => ({ ...current, ...optimizedTargets }));
               setManualTrackerTargetsBySymbol(current => {
@@ -2366,7 +2374,7 @@ function Workspace() {
           if (active && manualScanMode === 'manual') setScannerAnalysisProgress({ completed: savedUniverse.length, total: savedUniverse.length, phase: 'COMPLETADO', currentSymbol: undefined, completedSymbols: savedUniverse.map(candidate => candidate.symbol) });
           if (active && manualScanMode === 'combined') setScannerAnalysisProgress(current => ({ ...current, phase: 'COMPLETADO', currentSymbol: undefined }));
           if (active && (failedSymbols.length > 0 || (manualScanMode === 'combined' && skippedSymbols.length > 0))) {
-            const failures = failedSymbols.length ? `Falló la descarga tras 3 intentos: ${failedSymbols.slice(0, 4).map(failure => `${failure.symbol} (${failure.message})`).join(', ')}${failedSymbols.length > 4 ? ` y ${failedSymbols.length - 4} más` : ''}.` : '';
+            const failures = failedSymbols.length ? `Falló la descarga o el cálculo de ${failedSymbols.slice(0, 4).map(failure => `${failure.symbol} (${failure.message})`).join(', ')}${failedSymbols.length > 4 ? ` y ${failedSymbols.length - 4} más` : ''}.` : '';
             const skipped = manualScanMode === 'combined' && skippedSymbols.length ? ` No se recalcularon ${skippedSymbols.length}: ${skippedSymbols.slice(0, 4).join(', ')}${skippedSymbols.length > 4 ? ` y ${skippedSymbols.length - 4} más` : ''}.` : '';
             setActiveMarketError(`Scan Manual parcial. ${failures}${skipped}`.trim());
           }
