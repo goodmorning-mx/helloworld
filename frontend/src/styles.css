@@ -545,6 +545,8 @@
 .manual-scanner-run:hover:not(:disabled) { border-color: #71d7ff; background: #12303b; }
 .manual-scanner-run-auto { border-color: #9b72e8; background: #241b35; color: #d1adff; }
 .manual-scanner-run-auto:hover:not(:disabled) { border-color: #d1adff; background: #33244a; }
+.manual-scanner-reset-window { border-color: #876526; background: #241d10; color: #ffd778; }
+.manual-scanner-reset-window:hover:not(:disabled) { border-color: #d9a63d; background: #332710; color: #ffe8a6; }
 .manual-scanner-run-forward { border-color: #167e91; background: #0b2630; color: #64e8f5; }
 .manual-scanner-run-forward:hover:not(:disabled) { border-color: #64e8f5; background: #103641; }
 .manual-scanner-run:disabled { cursor: wait; opacity: .65; }
