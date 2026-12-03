@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "build:bundle": "vite build",
     "typecheck": "tsc --noEmit",
+    "test:manual-scan": "node --experimental-strip-types --test tests/manualScanWindow.test.ts",
     "preview": "vite preview --host 0.0.0.0"
   },
   "dependencies": {
