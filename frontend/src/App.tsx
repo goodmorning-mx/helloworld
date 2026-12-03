@@ -21,6 +21,15 @@ const apiUrl = configuredApiUrl === '/api' && window.location.hostname === 'dev.
 const marketWsUrl = apiUrl.replace(/^http/, 'ws');
 const INDICATOR_DEFAULTS_VERSION = 'manual-only-v1';
 const SCANNER_SNAPSHOT_CACHE_KEY = 'helloworld-scanner-snapshot-v1';
+type DeploymentVersion = { branch: string; commit: string };
+
+function safeDeploymentVersion(value: unknown): DeploymentVersion | null {
+  if (!value || typeof value !== 'object') return null;
+  const record = value as Record<string, unknown>;
+  if (typeof record.branch !== 'string' || typeof record.commit !== 'string') return null;
+  if (!/^[A-Za-z0-9._/-]{1,80}$/.test(record.branch) || !/^[A-Za-z0-9._-]{1,80}$/.test(record.commit)) return null;
+  return { branch: record.branch, commit: record.commit };
+}
 
 function applyDefaultIndicatorPreset() {
   if (localStorage.getItem('helloworld-indicator-defaults-version') === INDICATOR_DEFAULTS_VERSION) return;
@@ -1567,6 +1576,46 @@ function CTraderOAuthCallback() {
 function Workspace() {
   const auth = useAuth();
   const mobilePwa = useMobilePwa();
+  const [deployedVersion, setDeployedVersion] = useState<DeploymentVersion | null>(null);
+  const [newerDeployedVersion, setNewerDeployedVersion] = useState<DeploymentVersion | null>(null);
+  const loadedCommitRef = useRef<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    const checkDeploymentVersion = async () => {
+      try {
+        const response = await fetch('/version.json', { cache: 'no-store' });
+        if (!response.ok) return;
+        const version = safeDeploymentVersion(await response.json());
+        if (!active || !version) return;
+        if (loadedCommitRef.current == null) {
+          loadedCommitRef.current = version.commit;
+          setDeployedVersion(version);
+          return;
+        }
+        setNewerDeployedVersion(version.commit !== loadedCommitRef.current ? version : null);
+      } catch {
+        // Development servers may not provide the runtime-generated version endpoint.
+      }
+    };
+    const checkWhenVisible = () => { if (document.visibilityState === 'visible') void checkDeploymentVersion(); };
+    void checkDeploymentVersion();
+    const interval = window.setInterval(checkDeploymentVersion, 30_000);
+    document.addEventListener('visibilitychange', checkWhenVisible);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', checkWhenVisible);
+    };
+  }, []);
+  useEffect(() => {
+    const current = deployedVersion ? `${deployedVersion.branch.toUpperCase()} · ${deployedVersion.commit.slice(0, 7)}` : 'helloworld · AI Trading';
+    document.title = newerDeployedVersion
+      ? `${current} · NUEVA ${newerDeployedVersion.commit.slice(0, 7)}`
+      : current;
+  }, [deployedVersion, newerDeployedVersion]);
+  const deploymentVersionBadge = <button type="button" className={`deployment-version-badge ${newerDeployedVersion ? 'deployment-version-update' : ''}`} disabled={!newerDeployedVersion} title={newerDeployedVersion ? `Cargada: ${deployedVersion?.commit ?? '—'} · Desplegada: ${newerDeployedVersion.commit}. Pulsa para recargar la versión nueva.` : deployedVersion ? `Versión desplegada · rama ${deployedVersion.branch} · commit ${deployedVersion.commit}` : 'Consultando versión desplegada'} onClick={() => { if (newerDeployedVersion) window.location.reload(); }} aria-label={newerDeployedVersion ? `Nueva versión desplegada ${newerDeployedVersion.commit}, recargar` : `Versión ${deployedVersion?.branch ?? 'cargando'} ${deployedVersion?.commit ?? ''}`}>
+    {newerDeployedVersion ? <><span>NUEVA</span><b>{newerDeployedVersion.commit.slice(0, 7)}</b><em>↻</em></> : <><span>{deployedVersion?.branch.toUpperCase() ?? 'VERSIÓN'}</span><b>{deployedVersion?.commit.slice(0, 7) ?? '·······'}</b></>}
+  </button>;
   const [showProfile, setShowProfile] = useState(false);
   const [showRiskEngine, setShowRiskEngine] = useState(false);
   const [showPnlCalendar, setShowPnlCalendar] = useState(false);
@@ -2737,23 +2786,22 @@ function Workspace() {
 
   useEffect(() => {
     if (!chartStage.current) return;
-    const updateSize = () => {
-      if (chartStage.current) {
-        setStageSize({ width: chartStage.current.clientWidth, height: chartStage.current.clientHeight });
-        setViewportRevision(value => value + 1);
-      }
-    };
-    updateSize();
-    const observer = new ResizeObserver(updateSize);
+    const observer = new ResizeObserver(entries => {
+      const rect = entries[0]?.contentRect;
+      if (!rect) return;
+      setStageSize({ width: rect.width, height: rect.height });
+      setViewportRevision(value => value + 1);
+    });
     observer.observe(chartStage.current);
     return () => observer.disconnect();
   }, []);
 
   useEffect(() => {
     if (mobilePwa || !overviewStage.current) return;
-    const updateSize = () => overviewStage.current && setOverviewSize({ width: overviewStage.current.clientWidth, height: overviewStage.current.clientHeight });
-    updateSize();
-    const observer = new ResizeObserver(updateSize);
+    const observer = new ResizeObserver(entries => {
+      const rect = entries[0]?.contentRect;
+      if (rect) setOverviewSize({ width: rect.width, height: rect.height });
+    });
     observer.observe(overviewStage.current);
     return () => observer.disconnect();
   }, [mobilePwa]);
@@ -5300,7 +5348,7 @@ function Workspace() {
     {labButton}{riskEngineButton}{pnlCalendarButton}{eventMarkersButton}<button className={`indicator-bar-button ${showHeikinAshi ? 'indicator-toggle-active' : ''}`} onClick={() => setShowHeikinAshi(value => !value)} aria-pressed={showHeikinAshi} aria-label="Alternar Heikin Ashi" title="Heikin Ashi">HA</button><button className={!tool ? 'tool-active' : ''} onClick={() => setTool(null)} aria-label="Seleccionar y navegar" title="Seleccionar y navegar">↖</button>
     {([['line', '╱', 'Línea'], ['ruler', '▥', 'Regla'], ['long', 'L', 'Long'], ['short', 'S', 'Short'], ['zoom', '⌗', 'Zoom lazo'], ['pan', '✋', 'Pan']] as const).map(([key, icon, label]) => <button key={key} className={tool === key ? 'tool-active' : ''} onClick={() => chooseTool(key)} aria-label={label} title={label}>{icon}</button>)}
     <button onClick={() => setDrawings(current => current.filter(drawing => drawing.paper))} aria-label="Borrar dibujos" title="Borrar dibujos">×</button>
-  </div>{profileButton}{showRiskEngine && <RiskEngineModal onClose={() => setShowRiskEngine(false)} />}{showEventMarkers && <EventMarkersPanel activeSymbol={symbol} apiUrl={apiUrl} accessToken={auth.accessToken} rules={chartEventRules} occurrences={chartEventOccurrences} onChange={setChartEventRules} onDeleteOccurrence={id => setChartEventOccurrences(current => current.filter(event => event.id !== id))} onClose={() => setShowEventMarkers(false)} />}<button className="logout-button" onClick={() => void auth.logout()} aria-label="Cerrar sesión">Salir</button></div>;
+  </div>{profileButton}{deploymentVersionBadge}{showRiskEngine && <RiskEngineModal onClose={() => setShowRiskEngine(false)} />}{showEventMarkers && <EventMarkersPanel activeSymbol={symbol} apiUrl={apiUrl} accessToken={auth.accessToken} rules={chartEventRules} occurrences={chartEventOccurrences} onChange={setChartEventRules} onDeleteOccurrence={id => setChartEventOccurrences(current => current.filter(event => event.id !== id))} onClose={() => setShowEventMarkers(false)} />}<button className="logout-button" onClick={() => void auth.logout()} aria-label="Cerrar sesión">Salir</button></div>;
 
   const parameterAnalysis = selectedScannerAnalysis;
   const liveAdaptiveParameters = productionWorkerRunning ? productionWorkerStatus?.adaptive_parameters : null;
@@ -5616,7 +5664,7 @@ function Workspace() {
     : chartsRow;
 
   return mobilePwa ? <main className="trading-shell pwa-shell">
-    <header className="pwa-mobile-header"><div><span className="pwa-brand">helloworld</span><span className="pwa-market">{broker.toUpperCase()} · {entryInterval.toUpperCase()} ENTRADA · {interval.toUpperCase()} CONTEXTO</span></div><select className="pwa-symbol-select" value={broker} onChange={event => { const next = event.target.value as 'binance' | 'ctrader'; setBroker(next); setSymbol(next === 'ctrader' ? 'AUDUSD' : 'BTCUSDT'); }} aria-label="Broker"><option value="binance">Binance</option><option value="ctrader">cTrader</option></select><select className="pwa-symbol-select" value={symbol} onChange={event => setSymbol(event.target.value)} aria-label="Símbolo">{selectableSymbols.map(option => <option key={option}>{option}</option>)}</select>{manualTrackerStatusBar}{profileButton}</header>
+    <header className="pwa-mobile-header"><div><span className="pwa-brand">helloworld</span><span className="pwa-market">{broker.toUpperCase()} · {entryInterval.toUpperCase()} ENTRADA · {interval.toUpperCase()} CONTEXTO</span></div><select className="pwa-symbol-select" value={broker} onChange={event => { const next = event.target.value as 'binance' | 'ctrader'; setBroker(next); setSymbol(next === 'ctrader' ? 'AUDUSD' : 'BTCUSDT'); }} aria-label="Broker"><option value="binance">Binance</option><option value="ctrader">cTrader</option></select><select className="pwa-symbol-select" value={symbol} onChange={event => setSymbol(event.target.value)} aria-label="Símbolo">{selectableSymbols.map(option => <option key={option}>{option}</option>)}</select>{manualTrackerStatusBar}{profileButton}{deploymentVersionBadge}</header>
     {manualTrackerControlCard}{manualForwardCutResultCard}<section className="pwa-chart-wrap">{chartStageView}</section>{scannerResultsTable}{normalTrackerGroup}{manualTrackerGroup}{positionsTable}{paperStatsPanel}{labStudyPanel}{showBalancesPanel && <BalanceSummary paperBalance={paperEquity} revision={profileRevision} />}{showBinanceAccountPanel && <BinanceAccountPanel revision={profileRevision} />}{showCTraderAccountPanel && <CTraderAccountPanel revision={profileRevision} />}{tradingAgent}
     <nav className="pwa-bottom-nav" aria-label="Controles PWA"><button onClick={() => setTool(null)} className={!tool ? 'pwa-nav-active' : ''}>↖<span>Seleccionar</span></button><button onClick={() => setMobileSheet('indicators')} className={showSessions ? 'pwa-nav-active' : ''}>◉<span>Indicadores</span></button><button onClick={() => setShowHeikinAshi(value => !value)} className={showHeikinAshi ? 'pwa-nav-active' : ''}>HA<span>Heikin Ashi</span></button><button onClick={() => setMobileSheet('tools')} className={tool ? 'pwa-nav-active' : ''}>⌁<span>Herramientas</span></button><button onClick={() => void auth.logout()}>⇥<span>Salir</span></button></nav>
     {mobileSheet === 'indicators' && <MobileSheet title="Indicadores" onClose={() => setMobileSheet(null)}><button className={`mobile-option ${showSessions ? 'option-active' : ''}`} onClick={() => setShowSessions(value => !value)}><span><b>Sesiones de mercado</b><small>Tokyo, Londres, Nueva York y Sydney</small></span><i>{showSessions ? '✓' : ''}</i></button><button className={`mobile-option ${showTracker ? 'option-active' : ''}`} onClick={() => toggleTrackerMode('normal')}><span><b>Tracker automático</b><small>Indicador, scanner, validación retrospectiva y worker</small></span><i>{showTracker ? '✓' : ''}</i></button><button className={`mobile-option ${showManualTracker ? 'option-active' : ''}`} onClick={() => toggleTrackerMode('manual')}><span><b>Tracker Manual</b><small>Simulación separada · N {manualTrackerEffectivePeriod} · TP {manualTrackerTargetPercent.toFixed(2)}%</small></span><i>{showManualTracker ? '✓' : ''}</i></button><button className={`mobile-option ${showMaeMfeStudy ? 'option-active' : ''}`} onClick={() => setShowMaeMfeStudy(value => !value)}><span><b>Estudio MAE · MFE</b><small>Lab, tablas, gráficas y asistente</small></span><i>{showMaeMfeStudy ? '✓' : ''}</i></button><button className={`mobile-option ${showBalancesPanel ? 'option-active' : ''}`} onClick={() => setShowBalancesPanel(value => !value)}><span><b>Balances</b><small>Resumen de cuentas</small></span><i>{showBalancesPanel ? '✓' : ''}</i></button><button className={`mobile-option ${showBinanceAccountPanel ? 'option-active' : ''}`} onClick={() => setShowBinanceAccountPanel(value => !value)}><span><b>Binance · cuenta</b><small>Balance, posiciones y stream</small></span><i>{showBinanceAccountPanel ? '✓' : ''}</i></button><button className={`mobile-option ${showCTraderAccountPanel ? 'option-active' : ''}`} onClick={() => setShowCTraderAccountPanel(value => !value)}><span><b>cTrader · cuenta</b><small>Balance y posiciones</small></span><i>{showCTraderAccountPanel ? '✓' : ''}</i></button><label className="mobile-field">Intervalo<select value={interval} onChange={event => setInterval(event.target.value as typeof interval)}>{(['1s', '1m', '3m', '5m', '15m'] as const).map(value => <option key={value}>{value}</option>)}</select></label><label className="mobile-field">Zona horaria<select value={timezone} onChange={event => setTimezone(event.target.value)}>{TIMEZONES.map(([label, value]) => <option key={value} value={value}>{label}</option>)}</select></label></MobileSheet>}
