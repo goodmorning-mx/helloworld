@@ -712,6 +712,7 @@ function formatManualStudyDuration(hours: number) {
 }
 
 function ManualTpEquityChart({ points, selectedTargetPercent, selectedEquity }: { points: ManualTpEquityPoint[]; selectedTargetPercent: number; selectedEquity: number }) {
+  const [hoveredPoint, setHoveredPoint] = useState<{ point: ManualTpEquityPoint; x: number; y: number; left: number; top: number } | null>(null);
   const width = 980;
   const height = 250;
   const padding = { top: 18, right: 24, bottom: 34, left: 66 };
@@ -730,13 +731,38 @@ function ManualTpEquityChart({ points, selectedTargetPercent, selectedEquity }: 
   }
   const xForTarget = (target: number) => padding.left + ((target - MANUAL_TRACKER_TP_STEP_PERCENT) / (20 - MANUAL_TRACKER_TP_STEP_PERCENT)) * plotWidth;
   const yForEquity = (equity: number) => padding.top + ((maxEquity - equity) / (maxEquity - minEquity)) * plotHeight;
+  const handlePointHover = (event: PointerEvent<SVGSVGElement>) => {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    if (!bounds.width || !bounds.height) return;
+    const pointerX = (event.clientX - bounds.left) * width / bounds.width;
+    const pointerY = (event.clientY - bounds.top) * height / bounds.height;
+    if (pointerX < padding.left || pointerX > width - padding.right || pointerY < padding.top || pointerY > height - padding.bottom) {
+      setHoveredPoint(null);
+      return;
+    }
+    let nearest: ManualTpEquityPoint | null = null;
+    let nearestDistance = Number.POSITIVE_INFINITY;
+    for (const point of points) {
+      const dx = (xForTarget(point.targetPercent) - pointerX) / plotWidth;
+      const dy = (yForEquity(point.equity) - pointerY) / plotHeight;
+      const distance = dx * dx + dy * dy;
+      if (distance < nearestDistance) {
+        nearest = point;
+        nearestDistance = distance;
+      }
+    }
+    if (!nearest) return;
+    const left = Math.max(8, Math.min(bounds.width - 224, event.clientX - bounds.left + 14));
+    const top = Math.max(8, Math.min(bounds.height - 116, event.clientY - bounds.top - 16));
+    setHoveredPoint({ point: nearest, x: xForTarget(nearest.targetPercent), y: yForEquity(nearest.equity), left, top });
+  };
   const polyline = points.map(point => `${xForTarget(point.targetPercent).toFixed(2)},${yForEquity(point.equity).toFixed(2)}`).join(' ');
   const optimal = points.reduce<ManualTpEquityPoint | null>((best, point) => !point.operations ? best : !best || point.pnl > best.pnl ? point : best, null);
   const gridRows = 4;
   const xTicks = [MANUAL_TRACKER_TP_STEP_PERCENT, 5, 10, 15, 20];
 
   return <div className="manual-tp-equity-chart-wrap">
-    <svg className="manual-tp-equity-chart" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label={`Equity final por TP en pasos de 0.05% para ${points.length} valores`}>
+    <svg className="manual-tp-equity-chart" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label={`Equity final por TP en pasos de 0.05% para ${points.length} valores`} onPointerMove={handlePointHover} onPointerLeave={() => setHoveredPoint(null)}>
       {Array.from({ length: gridRows + 1 }, (_, row) => {
         const fraction = row / gridRows;
         const y = padding.top + fraction * plotHeight;
@@ -748,10 +774,17 @@ function ManualTpEquityChart({ points, selectedTargetPercent, selectedEquity }: 
       {optimal && <><line x1={xForTarget(optimal.targetPercent)} y1={padding.top} x2={xForTarget(optimal.targetPercent)} y2={height - padding.bottom} className="manual-tp-equity-optimal-guide" /><circle cx={xForTarget(optimal.targetPercent)} cy={yForEquity(optimal.equity)} r="5" className="manual-tp-equity-optimal-point"><title>{`TP óptimo ${optimal.targetPercent.toFixed(2)}% · Equity ${optimal.equity.toFixed(4)} USDT · ${optimal.operations} ops · ${optimal.wins}W/${optimal.losses}L`}</title></circle></>}
       <line x1={xForTarget(selectedTargetPercent)} y1={padding.top} x2={xForTarget(selectedTargetPercent)} y2={height - padding.bottom} className="manual-tp-equity-selected-guide" />
       <circle cx={xForTarget(selectedTargetPercent)} cy={yForEquity(selectedEquity)} r="5" className="manual-tp-equity-selected-point"><title>{`TP actual ${selectedTargetPercent.toFixed(2)}% · Equity ${selectedEquity.toFixed(4)} USDT`}</title></circle>
+      {hoveredPoint && <><line x1={hoveredPoint.x} y1={padding.top} x2={hoveredPoint.x} y2={height - padding.bottom} className="manual-tp-equity-hover-guide" /><circle cx={hoveredPoint.x} cy={hoveredPoint.y} r="5" className="manual-tp-equity-hover-point" /></>}
       {xTicks.map(value => <text key={`tp-equity-x-${value}`} x={xForTarget(value)} y={height - 10} textAnchor={value === MANUAL_TRACKER_TP_STEP_PERCENT ? 'start' : value === 20 ? 'end' : 'middle'} className="manual-tp-equity-axis-label">{value.toFixed(value === MANUAL_TRACKER_TP_STEP_PERCENT ? 2 : 0)}%</text>)}
       <text x={padding.left + plotWidth / 2} y={height - 1} textAnchor="middle" className="manual-tp-equity-axis-title">TP OBJETIVO</text>
       <text x="12" y={padding.top + plotHeight / 2} textAnchor="middle" transform={`rotate(-90 12 ${padding.top + plotHeight / 2})`} className="manual-tp-equity-axis-title">EQUITY FINAL · USDT</text>
     </svg>
+    {hoveredPoint && <div className="manual-tp-equity-tooltip" style={{ left: hoveredPoint.left, top: hoveredPoint.top }} role="status">
+      <strong>TP {hoveredPoint.point.targetPercent.toFixed(2)}%</strong>
+      <span>Equity final <b>{hoveredPoint.point.equity.toFixed(4)} USDT</b></span>
+      <span>PNL <b className={hoveredPoint.point.pnl >= 0 ? 'is-positive' : 'is-negative'}>{hoveredPoint.point.pnl >= 0 ? '+' : ''}{hoveredPoint.point.pnl.toFixed(4)} USDT</b></span>
+      <span>Operaciones <b>{hoveredPoint.point.operations}</b> · W/L <b>{hoveredPoint.point.wins}/{hoveredPoint.point.losses}</b></span>
+    </div>}
     <div className="manual-tp-equity-legend"><span><i className="manual-tp-equity-legend-line" /> Equity por TP</span><span><i className="manual-tp-equity-legend-optimal" /> Óptimo {optimal ? `${optimal.targetPercent.toFixed(2)}%` : 'sin operaciones'}</span><span><i className="manual-tp-equity-legend-selected" /> Actual {selectedTargetPercent.toFixed(2)}% · {selectedEquity.toFixed(2)} USDT</span><small>Hover en un punto para ver PNL, operaciones y W/L</small></div>
   </div>;
 }

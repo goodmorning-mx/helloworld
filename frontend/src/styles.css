@@ -454,7 +454,7 @@
 .manual-tp-equity-panel > header span { color: #67d9ec; font: 600 .5rem 'DM Mono', monospace; letter-spacing: .1em; }
 .manual-tp-equity-panel > header strong { color: #e8edf5; font: 800 .72rem 'DM Mono', monospace; }
 .manual-tp-equity-panel > header small { color: #b9a45c; font: 600 .53rem 'DM Mono', monospace; text-align: right; }
-.manual-tp-equity-chart-wrap { min-width: 0; }
+.manual-tp-equity-chart-wrap { position: relative; min-width: 0; }
 .manual-tp-equity-chart { display: block; width: 100%; height: 245px; overflow: visible; }
 .manual-tp-equity-gridline { stroke: #273642; stroke-width: 1; }
 .manual-tp-equity-axis-label { fill: #8ea3b4; font: 10px 'DM Mono', monospace; }
@@ -465,6 +465,14 @@
 .manual-tp-equity-optimal-point { fill: #f5c451; stroke: #fff1b8; stroke-width: 2; }
 .manual-tp-equity-selected-guide { stroke: #f3f7fb; stroke-width: 1; stroke-dasharray: 2 4; opacity: .7; }
 .manual-tp-equity-selected-point { fill: #38d9ed; stroke: #effdff; stroke-width: 2; }
+.manual-tp-equity-hover-guide { stroke: #e9f6fa; stroke-width: 1; stroke-dasharray: 3 3; opacity: .75; pointer-events: none; }
+.manual-tp-equity-hover-point { fill: #38d9ed; stroke: #fff; stroke-width: 2.5; filter: drop-shadow(0 0 4px #38d9ed); pointer-events: none; }
+.manual-tp-equity-tooltip { position: absolute; z-index: 4; display: grid; gap: .28rem; min-width: 210px; padding: .55rem .65rem; border: 1px solid #54dbee; border-radius: 7px; background: rgba(7, 16, 23, .97); box-shadow: 0 8px 22px rgba(0, 0, 0, .48); color: #b8c9d5; font: 500 .55rem 'DM Mono', monospace; pointer-events: none; }
+.manual-tp-equity-tooltip > strong { color: #6ce5f4; font-size: .68rem; }
+.manual-tp-equity-tooltip span { display: flex; justify-content: space-between; gap: .7rem; }
+.manual-tp-equity-tooltip b { color: #f0f5f8; font-weight: 800; text-align: right; }
+.manual-tp-equity-tooltip b.is-positive { color: #26e0a2; }
+.manual-tp-equity-tooltip b.is-negative { color: #ff596b; }
 .manual-tp-equity-legend { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem 1rem; padding: .15rem .25rem 0; color: #9aafbe; font: 500 .52rem 'DM Mono', monospace; }
 .manual-tp-equity-legend span { display: inline-flex; align-items: center; gap: .3rem; }
 .manual-tp-equity-legend i { display: inline-block; width: 12px; height: 3px; border-radius: 3px; }
