@@ -12,7 +12,9 @@ RUN npm run build:bundle
 FROM nginx:1.27-alpine AS runtime
 COPY --from=build /app/dist /usr/share/nginx/html
 COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY docker-entrypoint/40-write-deployment-version.sh /docker-entrypoint.d/40-write-deployment-version.sh
 RUN apk add --no-cache libcap \
+    && chmod +x /docker-entrypoint.d/40-write-deployment-version.sh \
     && setcap 'cap_net_bind_service=+ep' /usr/sbin/nginx \
     && chown -R nginx:nginx /usr/share/nginx/html /var/cache/nginx /var/log/nginx /etc/nginx/conf.d \
     && touch /var/run/nginx.pid \
