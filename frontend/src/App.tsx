@@ -7,6 +7,7 @@ import { cacheAnalysis, cacheBars, preloadRecentBars, readCachedAnalysis, readCa
 import { calculateDailyTimeWindow, calculateHeikinAshi, calculateHeikinAshiBar, calculateRsi, calculateSslChannel, calculateTrackerCloseReason, calculateTrackerLevels, calculateTrackerSignal, calculateWickExtensions, IncrementalIndicatorSeries } from './indicators';
 import { tradingCosts, tradingCostRate } from './tradingCosts';
 import { resolveManualScanWindow } from './manualScanWindow';
+import { sliceManualBacktestWindow } from './manualBacktestWindow';
 import { mergeTickBar, upsertLiveBar } from './liveBars';
 import { Profiling, type ProfilingSnapshot } from './profiling';
 import './styles.css';
@@ -4871,15 +4872,20 @@ function Workspace() {
     const loadedBars = renderBars(candleBarsRef.current, 481);
     return replayState.active ? loadedBars : loadedBars.slice(0, -1);
   }, [showManualTracker, symbolHistoryReady, trackerRevision, replayState.active, symbol, broker]);
+  const manualTrackerBackBars = useMemo(() => {
+    if (!showManualTracker) return [] as Array<{ time: number; open: number; high: number; low: number; close: number }>;
+    if (broker !== 'binance') return manualTrackerBars;
+    return sliceManualBacktestWindow(manualForwardClosedBars, committedManualForwardStartTime, committedManualForwardCutTime);
+  }, [showManualTracker, broker, manualTrackerBars, manualForwardClosedBars, committedManualForwardStartTime, committedManualForwardCutTime]);
   const manualTrackerLevels = useMemo(
-    () => calculateTrackerLevels(manualTrackerBars, manualTrackerEffectivePeriod),
-    [manualTrackerBars, manualTrackerEffectivePeriod],
+    () => calculateTrackerLevels(manualTrackerBackBars, manualTrackerEffectivePeriod),
+    [manualTrackerBackBars, manualTrackerEffectivePeriod],
   );
   const manualTrackerComputation = useMemo(() => {
     if (!showManualTracker) return { operations: [] as TrackerVirtualOperation[], elapsedMs: 0 };
     const startedAt = performance.now();
     const operations = runTrackerVisualSimulation(
-      manualTrackerBars,
+      manualTrackerBackBars,
       manualTrackerEffectivePeriod,
       manualTrackerStopPercent,
       manualTrackerTargetPercent,
@@ -4900,20 +4906,20 @@ function Workspace() {
       target: { ...operation.target, time: operation.end.time + 60 },
     }));
     return { operations, elapsedMs: performance.now() - startedAt };
-  }, [showManualTracker, manualTrackerBars, manualTrackerLevels, manualTrackerEffectivePeriod, manualTrackerPeriodDraft, manualTrackerTargetPercent, manualTrackerStopPercent, manualTrackerLeverage, paperAssistRevision, symbol, broker]);
+  }, [showManualTracker, manualTrackerBackBars, manualTrackerLevels, manualTrackerEffectivePeriod, manualTrackerPeriodDraft, manualTrackerTargetPercent, manualTrackerStopPercent, manualTrackerLeverage, paperAssistRevision, symbol, broker]);
   const manualTrackerOperations = manualTrackerComputation.operations;
   const secondaryReturnPoints = useMemo(() => {
-    if (!showManualTracker || !manualTrackerBars.length) return [] as Array<{ time: number; price: number; comparisonTime: number; comparisonPrice: number; side: 'long' | 'short' }>;
-    const ssl = calculateSslChannel(manualTrackerBars, sslPeriod);
+    if (!showManualTracker || !manualTrackerBackBars.length) return [] as Array<{ time: number; price: number; comparisonTime: number; comparisonPrice: number; side: 'long' | 'short' }>;
+    const ssl = calculateSslChannel(manualTrackerBackBars, sslPeriod);
     const points: Array<{ time: number; price: number; comparisonTime: number; comparisonPrice: number; side: 'long' | 'short' }> = [];
-    for (let index = secondaryTrackerEffectivePeriod; index < manualTrackerBars.length; index += 1) {
-      const bar = manualTrackerBars[index];
+    for (let index = secondaryTrackerEffectivePeriod; index < manualTrackerBackBars.length; index += 1) {
+      const bar = manualTrackerBackBars[index];
       let priorBodyMax = Number.NEGATIVE_INFINITY;
       let priorBodyMin = Number.POSITIVE_INFINITY;
       let priorBodyMaxTime = 0;
       let priorBodyMinTime = 0;
       for (let previous = index - secondaryTrackerEffectivePeriod; previous < index; previous += 1) {
-        const previousBar = manualTrackerBars[previous];
+        const previousBar = manualTrackerBackBars[previous];
         if (previousBar.open >= priorBodyMax || previousBar.close >= priorBodyMax) {
           priorBodyMax = Math.max(previousBar.open, previousBar.close);
           priorBodyMaxTime = previousBar.time;
@@ -4943,7 +4949,7 @@ function Workspace() {
       }
     }
     return points;
-  }, [showManualTracker, manualTrackerBars, manualTrackerOperations, secondaryTrackerEffectivePeriod, sslPeriod]);
+  }, [showManualTracker, manualTrackerBackBars, manualTrackerOperations, secondaryTrackerEffectivePeriod, sslPeriod]);
   const latestActiveTrackerBar = candleBarsRef.current[candleBarsRef.current.length - 1];
   const activeTrackerMark = broker === 'binance'
     ? binanceLivePriceRef.current?.symbol === symbol && Date.now() - binanceLivePriceRef.current.receivedAt <= 5_000 ? binanceLivePriceRef.current : null
@@ -4951,32 +4957,8 @@ function Workspace() {
   const currentManualForwardCutStudy = manualForwardCutStudy?.symbol === symbol ? manualForwardCutStudy : null;
   const currentManualForwardCutResult = currentManualForwardCutStudy?.result;
   const selectedManualCombinedScan = manualCombinedScanResultsBySymbol[symbol] ?? null;
-  const selectedManualScannerBars = manualScannerBarsBySymbol[symbol] ?? [];
-  const selectedManualScannerOperations = useMemo(() => {
-    if (!showManualTracker || selectedManualCombinedScan) return [] as TrackerVirtualOperation[];
-    const candidate = activeMarketSymbols.find(item => item.symbol === symbol);
-    const bars = selectedManualScannerBars.slice(-480).map(bar => ({ time: Number(bar.time), open: Number(bar.open), high: Number(bar.high), low: Number(bar.low), close: Number(bar.close) }));
-    if (bars.length <= manualTrackerEffectivePeriod) return [] as TrackerVirtualOperation[];
-    const targetPercent = manualTrackerTargetsBySymbol[symbol] ?? (candidate ? manualTrackerFallbackTargetRef.current : manualTrackerTargetPercent);
-    return runTrackerVisualSimulation(
-      bars,
-      manualTrackerEffectivePeriod,
-      manualTrackerStopPercent,
-      targetPercent,
-      MANUAL_TRACKER_INITIAL_BALANCE_USDT,
-      100,
-      candidate?.leverage ?? manualTrackerLeverage,
-      true,
-      null,
-      undefined,
-      true,
-    ).filter(operation => operation.closed);
-  }, [showManualTracker, selectedManualCombinedScan, activeMarketSymbols, selectedManualScannerBars, symbol, manualTrackerEffectivePeriod, manualTrackerTargetsBySymbol, manualTrackerTargetPercent, manualTrackerStopPercent, manualTrackerLeverage]);
-  const displayedManualCalibrationOperations = currentManualForwardCutResult?.calibrationOperationDetails
-    ?? selectedManualCombinedScan?.calibrationOperationDetails
-    ?? selectedManualScannerOperations;
   const hasSelectedManualScan = selectedManualCombinedScan !== null;
-  const hasForwardCalibration = hasSelectedManualScan || displayedManualCalibrationOperations.length > 0;
+  const hasForwardCalibration = hasSelectedManualScan || currentManualForwardCutResult != null;
   const manualTrackerDrawings: Drawing[] = showManualTracker && !hasForwardCalibration ? manualTrackerOperations.filter(operation => operation.closed).slice(-120).map(operation => ({
     id: `manual-${operation.id}`,
     symbol,
@@ -5044,7 +5026,7 @@ function Workspace() {
       realMinRoe: operation.realMinRoe,
     });
   const calibrationStudyDrawings: Drawing[] = showManualTracker && broker === 'binance' && !replayState.active && hasForwardCalibration
-    ? displayedManualCalibrationOperations.map(operation => mapForwardStudyOperation(operation, 'CALIBRATION'))
+    ? manualTrackerOperations.filter(operation => operation.closed).slice(-120).map(operation => mapForwardStudyOperation(operation, 'CALIBRATION'))
     : [];
   const forwardStudyDrawings: Drawing[] = showManualTracker && broker === 'binance' && !replayState.active && (currentManualForwardCutResult?.status === 'READY' || selectedManualCombinedScan?.status === 'READY')
     ? (currentManualForwardCutResult?.forwardOperationDetails ?? selectedManualCombinedScan?.forwardOperationDetails ?? []).map(operation => mapForwardStudyOperation(operation, 'FORWARD'))
@@ -5598,11 +5580,11 @@ function Workspace() {
   </section> : null;
   const selectedManualBackScan = manualCombinedScanResultsBySymbol[symbol] ?? null;
   const selectedSymbolScannerBack = selectedManualBackScan?.calibrationPnl ?? null;
-  const manualControlPnl = selectedManualBackScan?.calibrationPnl ?? manualTrackerPnl;
-  const manualControlBalance = selectedManualBackScan?.calibrationFinalBalance ?? (MANUAL_TRACKER_INITIAL_BALANCE_USDT + manualControlPnl);
-  const manualControlOperations = selectedManualBackScan?.calibrationOperations ?? manualTrackerClosed.length;
-  const manualControlWins = selectedManualBackScan?.calibrationWins ?? manualTrackerWins;
-  const manualControlLosses = selectedManualBackScan?.calibrationLosses ?? manualTrackerLosses;
+  const manualControlPnl = manualTrackerPnl;
+  const manualControlBalance = manualTrackerClosed[manualTrackerClosed.length - 1]?.balanceAfter ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT + manualControlPnl;
+  const manualControlOperations = manualTrackerClosed.length;
+  const manualControlWins = manualTrackerWins;
+  const manualControlLosses = manualTrackerLosses;
   const manualTrackerControlCard = showManualTracker ? <section className="manual-tracker-control-card" aria-label={`Parámetros y resultado del Tracker Manual para ${symbol}`}>
     <header><span>TRACKER MANUAL · {symbol}</span><small>BACK {formatManualStudyDuration(manualForwardBackHours)} · FORWARD {formatManualStudyDuration(manualForwardEvaluationHours)} · INICIAL 100 USDT</small></header>
     <div className="manual-tracker-control-grid">
@@ -5618,7 +5600,7 @@ function Workspace() {
     <div className="manual-tracker-summary-row" aria-label="Resultados del Scan Back, símbolo y Forward">
       <article className="manual-control-tile manual-control-tp"><small>TP OBJETIVO</small><div className="manual-target-control"><button type="button" aria-label="Bajar TP en 0.05 puntos porcentuales" title="Bajar TP 0.05%" disabled={manualTrackerTargetPercent <= .05} onClick={() => stepManualTrackerTarget(-1)}>−</button><input className="manual-target-input" type="number" aria-label="TP del Tracker Manual en porcentaje" title="Escribe el TP manualmente (0.05% a 20%)" min="0.05" max="20" step="0.01" value={manualTrackerTargetDraft} onChange={event => setManualTrackerTargetDraft(event.target.value)} onBlur={commitManualTrackerTarget} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /><span className="manual-target-percent">%</span><button type="button" aria-label="Subir TP en 0.05 puntos porcentuales" title="Subir TP 0.05%" disabled={manualTrackerTargetPercent >= 20} onClick={() => stepManualTrackerTarget(1)}>+</button><button type="button" className="manual-optimal-tp-button" aria-label={`Restablecer TP óptimo para ${symbol}`} title={manualTrackerOptimalTargetsBySymbol[symbol] == null ? 'Ejecuta SCAN TP + FORWARD para guardar el TP optimizado de este símbolo' : `Restaurar TP óptimo de ${symbol}: ${manualTrackerOptimalTargetsBySymbol[symbol].toFixed(2)}%`} disabled={manualTrackerOptimalTargetsBySymbol[symbol] == null} onClick={restoreManualTrackerOptimalTarget}>↺</button></div></article>
       <article className={`manual-control-tile manual-control-scanner-result ${selectedSymbolScannerBack == null ? '' : selectedSymbolScannerBack >= 0 ? 'profit-positive' : 'profit-negative'}`} title="PNL Back del símbolo, el mismo que aparece en su chip de scanner"><small>SCAN BACK · {selectedManualBackScan ? formatManualStudyDuration((selectedManualBackScan.cutTime - selectedManualBackScan.startTime) / 3600) : formatManualStudyDuration(manualForwardBackHours)} · {symbol}</small><strong>{selectedSymbolScannerBack == null ? '—' : `${selectedSymbolScannerBack >= 0 ? '+' : ''}${selectedSymbolScannerBack.toFixed(2)} USDT`}</strong><em>{selectedManualBackScan ? selectedManualBackScan.calibrationOperations > 0 ? 'Mismo resultado que el chip' : 'Sin operaciones cerradas en Back' : 'Ejecuta Scan TP · Back'}</em></article>
-      <article className="manual-control-tile manual-control-result" title={selectedManualBackScan ? `Mismo PNL Back del chip del scanner (${formatManualStudyDuration((selectedManualBackScan.cutTime - selectedManualBackScan.startTime) / 3600)}).` : `Simulación del Tracker Manual en Back ${formatManualStudyDuration(manualForwardBackHours)} con el TP y N actuales.`}><small>SUMA DEL SÍMBOLO · {symbol}</small><strong className={manualControlPnl >= 0 ? 'tracker-stat-win' : 'tracker-stat-loss'}>{manualControlPnl >= 0 ? '+' : ''}{manualControlPnl.toFixed(4)} USDT</strong><em>Balance {manualControlBalance.toFixed(4)} · {manualControlOperations} ops · {manualControlWins}W/{manualControlLosses}L · {manualControlOperations ? `${(manualControlWins / manualControlOperations * 100).toFixed(1)}% win` : '—'}</em></article>
+      <article className="manual-control-tile manual-control-result" title={`Tracker Manual recalculado en Back ${formatManualStudyDuration(manualForwardBackHours)} entre Start y Finish, con TP ${manualTrackerTargetPercent.toFixed(2)}% y N ${manualTrackerEffectivePeriod}. Forward permanece independiente.`}><small>SUMA DEL SÍMBOLO · {symbol} · BACK ACTUAL</small><strong className={manualControlPnl >= 0 ? 'tracker-stat-win' : 'tracker-stat-loss'}>{manualControlPnl >= 0 ? '+' : ''}{manualControlPnl.toFixed(4)} USDT</strong><em>Balance {manualControlBalance.toFixed(4)} · {manualControlOperations} ops · {manualControlWins}W/{manualControlLosses}L · {manualControlOperations ? `${(manualControlWins / manualControlOperations * 100).toFixed(1)}% win` : '—'}</em></article>
     </div>
   </section> : null;
   const manualForwardCutStatus = replayState.active
