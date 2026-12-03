@@ -7,6 +7,7 @@ import { cacheAnalysis, cacheBars, preloadRecentBars, readCachedAnalysis, readCa
 import { calculateDailyTimeWindow, calculateHeikinAshi, calculateHeikinAshiBar, calculateRsi, calculateSslChannel, calculateTrackerCloseReason, calculateTrackerLevels, calculateTrackerSignal, calculateWickExtensions, IncrementalIndicatorSeries } from './indicators';
 import { tradingCosts, tradingCostRate } from './tradingCosts';
 import { resolveManualScanWindow } from './manualScanWindow';
+import { mergeTickBar, upsertLiveBar } from './liveBars';
 import { Profiling, type ProfilingSnapshot } from './profiling';
 import './styles.css';
 
@@ -128,6 +129,22 @@ async function fetchJson<T>(input: RequestInfo | URL, init?: RequestInit, retrie
     }
   }
   throw lastError instanceof Error ? lastError : new Error('No se pudo cargar la información.');
+}
+
+async function fetchWithTransientRetry(input: RequestInfo | URL, init: RequestInit, retries = 2): Promise<Response> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      const response = await fetch(input, init);
+      if (response.status < 500 || attempt === retries) return response;
+      lastError = new Error(`El servidor respondió ${response.status}.`);
+    } catch (error) {
+      lastError = error;
+      if (attempt === retries) throw error;
+    }
+    await new Promise(resolve => window.setTimeout(resolve, 300 * (attempt + 1)));
+  }
+  throw lastError instanceof Error ? lastError : new Error('No se pudo completar la solicitud.');
 }
 
 // Keep the interactive charts responsive. The Lab keeps its own historical
@@ -464,11 +481,11 @@ async function optimizeManualTrackerTarget(
   initialBalance: number,
   leverage: number,
   isCancelled: () => boolean = () => false,
-): Promise<{ targetPercent: number; pnl: number }> {
+): Promise<{ targetPercent: number | null; pnl: number | null }> {
   const levels = calculateTrackerLevels(bars, trackerPeriod);
-  let best = { targetPercent: 0.05, pnl: Number.NEGATIVE_INFINITY };
+  let best: { targetPercent: number; pnl: number } | null = null;
   for (let step = 1; step <= 400; step += 1) {
-    if (isCancelled()) return best;
+    if (isCancelled()) return best ?? { targetPercent: null, pnl: null };
     const targetPercent = Number((step * 0.05).toFixed(2));
     const operations = runTrackerVisualSimulation(
       bars,
@@ -483,11 +500,15 @@ async function optimizeManualTrackerTarget(
       levels,
       true,
     ).filter(operation => operation.closed);
+    if (!operations.length) {
+      if (step % 20 === 0) await new Promise<void>(resolve => window.setTimeout(resolve, 0));
+      continue;
+    }
     const pnl = operations.reduce((total, operation) => total + operation.pnl, 0);
-    if (pnl > best.pnl) best = { targetPercent, pnl };
+    if (!best || pnl > best.pnl) best = { targetPercent, pnl };
     if (step % 20 === 0) await new Promise<void>(resolve => window.setTimeout(resolve, 0));
   }
-  return best;
+  return best ?? { targetPercent: null, pnl: null };
 }
 
 async function analyzeManualTrackerForwardAtCut(
@@ -534,6 +555,7 @@ async function analyzeManualTrackerForwardAtCut(
     isCancelled,
   );
   if (isCancelled()) return empty;
+  if (optimized.targetPercent == null || optimized.pnl == null) return { ...empty, status: 'NO_CALIBRATION_OPERATIONS' };
   const calibrationLevels = calculateTrackerLevels(calibrationBars, trackerPeriod);
   const calibrationOperations = runTrackerVisualSimulation(
     calibrationBars,
@@ -548,7 +570,7 @@ async function analyzeManualTrackerForwardAtCut(
     calibrationLevels,
     true,
   ).filter(operation => operation.closed);
-  if (!calibrationOperations.length) return { ...empty, targetPercent: optimized.targetPercent, calibrationPnl: optimized.pnl, status: 'NO_CALIBRATION_OPERATIONS' };
+  if (!calibrationOperations.length) return { ...empty, status: 'NO_CALIBRATION_OPERATIONS' };
   const calibrationFinalBalance = calibrationOperations[calibrationOperations.length - 1]?.balanceAfter
     ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT + calibrationOperations.reduce((total, operation) => total + operation.pnl, 0);
 
@@ -804,19 +826,6 @@ function getChartViewportSnapshot(chart: ReturnType<typeof createChart>, data: A
     yAbove: Math.max(0, Math.round((Number(priceRange.to) - close) / close * 100)),
   };
 }
-function mergeTickBar(bars: Array<{ time: UTCTimestamp; open: number; high: number; low: number; close: number }>, time: number, price: number, intervalSeconds: number) {
-  const bucket = Math.floor(time / intervalSeconds) * intervalSeconds as UTCTimestamp;
-  const current = bars[bars.length - 1];
-  if (current?.time === bucket) {
-    current.high = Math.max(current.high, price);
-    current.low = Math.min(current.low, price);
-    current.close = price;
-    return bars;
-  }
-  bars.push({ time: bucket, open: price, high: price, low: price, close: price });
-  return bars;
-}
-
 function upsertLatestClose(points: Array<{ time: UTCTimestamp; close: number }>, bar: LiveBar) {
   const last = points[points.length - 1];
   if (last?.time === bar.time) last.close = bar.close;
@@ -900,21 +909,6 @@ function TradingAgentChat({ activeSymbol, interval, apiUrl, accessToken }: { act
   const send = async () => { const prompt = input.trim(); if (!prompt || loading || !accessToken) return; setInput(''); setError(''); setMessages(current => [...current, { role: 'user', content: prompt }]); setLoading(true); try { const response = await fetch(`${apiUrl}/agent/chat`, { method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ prompt: `[Contexto de trading actual: símbolo ${activeSymbol}, intervalo ${interval}. Usa las herramientas de lectura disponibles antes de responder si hace falta.]\n${prompt}`, conversation_id: conversationId }) }); const payload = await response.json() as { conversationId?: string; content?: string; detail?: string; confirmation?: unknown }; if (!response.ok) throw new Error(payload.detail ?? 'La IA no respondió.'); if (payload.conversationId) { setConversationId(payload.conversationId); localStorage.setItem('helloworld-agent-conversation', payload.conversationId); } setMessages(current => [...current, { role: 'assistant', content: payload.content || (payload.confirmation ? 'Preparé una acción. Revisa la confirmación en el flujo de operaciones.' : 'No recibí contenido.') }]); } catch (reason) { setError(reason instanceof Error ? reason.message : 'No se pudo conectar con la IA.'); } finally { setLoading(false); } };
   return <><button className="trading-agent-launcher" type="button" onClick={() => setOpen(true)} aria-label="Abrir asistente de trading" title="Asistente de trading">✦</button>{open && <div className="trading-agent-backdrop" role="presentation" onClick={() => setOpen(false)}><section className="trading-agent-panel" role="dialog" aria-modal="true" aria-label="Asistente de trading" onClick={event => event.stopPropagation()}><div className="trading-agent-head"><div><span className="positions-kicker">GM-AGENT · TRADING</span><h2>Asistente · {activeSymbol}</h2><small>Contexto {interval} · backtest, precio, SSL, RSI y Tracker</small></div><button type="button" onClick={() => setOpen(false)} aria-label="Cerrar">×</button></div><div className="trading-agent-messages">{messages.length === 0 && <p className="trading-agent-empty">Pregúntame por el contexto actual, una regla, una operación paper o un backtest de 7 días.</p>}{messages.map((message, index) => <div key={`${message.role}-${index}`} className={`trading-agent-message ${message.role}`}><b>{message.role === 'user' ? 'Tú' : 'GM Agent'}</b><p>{message.content}</p></div>)}{loading && <p className="trading-agent-loading">Analizando contexto…</p>}</div>{error && <p className="event-markers-message">{error}</p>}<form className="trading-agent-form" onSubmit={event => { event.preventDefault(); void send(); }}><input value={input} onChange={event => setInput(event.target.value)} placeholder="Pregúntale a la IA…" disabled={loading || !accessToken} aria-label="Mensaje para el asistente" /><button type="submit" disabled={loading || !input.trim() || !accessToken}>{loading ? '…' : 'Enviar'}</button></form></section></div>}</>;
 }
-function upsertLiveBar(bars: LiveBar[], next: LiveBar) {
-  const last = bars[bars.length - 1];
-  if (!last || next.time > last.time) {
-    bars.push(next);
-    return true;
-  }
-  if (last.time === next.time) {
-    bars[bars.length - 1] = next;
-    return false;
-  }
-  const index = bars.findIndex(bar => bar.time === next.time);
-  if (index >= 0) bars[index] = next;
-  return false;
-}
-
 function mergeBars(existing: LiveBar[], incoming: LiveBar[]) {
   const lastExistingTime = Number(existing[existing.length - 1]?.time ?? -Infinity);
   if (incoming.length > 0 && Number(incoming[0].time) > lastExistingTime) {
@@ -2297,7 +2291,7 @@ function Workspace() {
                   stop: manualTrackerStopPercent,
                   leverage,
                 });
-                const cacheKey = `manual-tp-forward-v1:${candidate.symbol}`;
+                const cacheKey = `manual-tp-forward-v2:${candidate.symbol}`;
                 let combined: ManualScannerCombinedResult;
                 try {
                   const cached = await readCachedAnalysis<{ signature: string; result: ManualScannerCombinedResult }>(cacheKey, 48 * 60 * 60 * 1000);
@@ -2604,7 +2598,7 @@ function Workspace() {
     const operations = drawings.filter(drawing => drawing.paper && !drawing.engineOwned && drawing.id && (drawing.type === 'long' || drawing.type === 'short'));
     const timer = window.setTimeout(() => {
       void Promise.all(operations.map(async drawing => {
-        const response = await fetch(`${apiUrl}/trading/paper/operations/${drawing.id}`, {
+        const response = await fetchWithTransientRetry(`${apiUrl}/trading/paper/operations/${drawing.id}`, {
           method: 'PUT',
           headers: { Authorization: `Bearer ${auth.accessToken}`, 'Content-Type': 'application/json' },
           credentials: 'include',
@@ -2988,7 +2982,9 @@ function Workspace() {
       const candle = message.bar;
       const rawNext = { time: Number(candle.time) as UTCTimestamp, open: Number(candle.open), high: Number(candle.high), low: Number(candle.low), close: Number(candle.close) };
       const next = rawNext;
-      const isNewBar = upsertLiveBar(candleBarsRef.current, next);
+      const upsertResult = upsertLiveBar(candleBarsRef.current, next);
+      if (upsertResult === 'STALE') return;
+      const isNewBar = upsertResult === 'APPENDED';
       void cacheBars(symbol, entryInterval, [next]);
       const lastCandleData = candleDataRef.current[candleDataRef.current.length - 1];
       if (lastCandleData?.time === next.time) lastCandleData.close = next.close;
@@ -3331,7 +3327,9 @@ function Workspace() {
       if (message.type !== 'kline' || message.interval !== gatewayInterval || !message.bar) return;
       const candle = message.bar;
       const next = { time: Number(candle.time) as UTCTimestamp, open: Number(candle.open), high: Number(candle.high), low: Number(candle.low), close: Number(candle.close) };
-      const isNewBar = upsertLiveBar(overviewBarsRef.current, next);
+      const upsertResult = upsertLiveBar(overviewBarsRef.current, next);
+      if (upsertResult === 'STALE') return;
+      const isNewBar = upsertResult === 'APPENDED';
       void cacheBars(symbol, gatewayInterval, [next]);
       upsertLatestClose(overviewCandleDataRef.current, next);
       if (isNewBar) {
@@ -5198,6 +5196,7 @@ function Workspace() {
   });
   const manualScannerResultsBySymbol = useMemo(() => Object.fromEntries(activeMarketSymbols.map(candidate => {
     const combined = manualCombinedScanResultsBySymbol[candidate.symbol];
+    if (combined && combined.calibrationOperations === 0) return [candidate.symbol, null] as const;
     if (combined) return [candidate.symbol, {
       source: 'COMBINED' as const,
       pnl: combined.calibrationPnl ?? 0,
@@ -5495,14 +5494,15 @@ function Workspace() {
     const result = manualCombinedScanResultsBySymbol[candidate.symbol];
     return result ? [{ ...result, symbol: candidate.symbol }] : [];
   });
-  const manualCombinedTotalBackPnl = manualCombinedRows.reduce((sum, row) => sum + (row.calibrationPnl ?? 0), 0);
+  const manualCombinedBackRows = manualCombinedRows.filter(row => row.calibrationPnl != null);
+  const manualCombinedTotalBackPnl = manualCombinedBackRows.reduce((sum, row) => sum + (row.calibrationPnl ?? 0), 0);
   const manualCombinedForwardRows = manualCombinedRows.filter(row => row.forwardPnl != null);
   const manualCombinedTotalForwardPnl = manualCombinedForwardRows.reduce((sum, row) => sum + (row.forwardPnl ?? 0), 0);
   const manualCombinedBackHours = manualCombinedRows[0] ? (manualCombinedRows[0].cutTime - manualCombinedRows[0].startTime) / 3600 : null;
   const manualCombinedForwardHours = manualCombinedRows[0] ? (manualCombinedRows[0].forwardEndTime - manualCombinedRows[0].forwardStartTime) / 3600 : null;
   const manualTrackerForwardPanel = showManualTracker && manualCombinedRows.length ? <section className="manual-forward-panel" aria-label="Resultados combinados de optimización y forward">
     <header className="manual-forward-heading"><strong>SCAN TP · BACK {manualCombinedBackHours == null ? '—' : formatManualStudyDuration(manualCombinedBackHours)} + FORWARD {manualCombinedForwardHours == null ? '—' : formatManualStudyDuration(manualCombinedForwardHours)}</strong><small>El TP se optimiza únicamente en Back; Forward evalúa las señales con balance reiniciado a 100 USDT. La línea compartida Finish Back / Start Forward separa ambos tramos y recalcula sus resultados al soltarla.</small></header>
-    <div className="manual-forward-summary"><article><small>PNL BACK · {manualCombinedRows.length} SÍMBOLOS</small><strong className={manualCombinedTotalBackPnl >= 0 ? 'forward-positive' : 'forward-negative'}>{manualCombinedTotalBackPnl >= 0 ? '+' : ''}{manualCombinedTotalBackPnl.toFixed(2)} USDT</strong><em>Mismo resultado que los chips del scan</em></article><article><small>BACK + FORWARD POR SÍMBOLO</small><strong>{manualCombinedBackHours == null || manualCombinedForwardHours == null ? '—' : `${formatManualStudyDuration(manualCombinedBackHours)} + ${formatManualStudyDuration(manualCombinedForwardHours)}`}</strong><em>Ventanas seleccionadas en el gráfico</em></article></div>
+    <div className="manual-forward-summary"><article><small>PNL BACK · {manualCombinedBackRows.length} SÍMBOLOS CON OPERACIONES</small><strong className={manualCombinedBackRows.length ? manualCombinedTotalBackPnl >= 0 ? 'forward-positive' : 'forward-negative' : ''}>{manualCombinedBackRows.length ? `${manualCombinedTotalBackPnl >= 0 ? '+' : ''}${manualCombinedTotalBackPnl.toFixed(2)} USDT` : '—'}</strong><em>Mismo resultado que los chips del scan</em></article><article><small>BACK + FORWARD POR SÍMBOLO</small><strong>{manualCombinedBackHours == null || manualCombinedForwardHours == null ? '—' : `${formatManualStudyDuration(manualCombinedBackHours)} + ${formatManualStudyDuration(manualCombinedForwardHours)}`}</strong><em>Ventanas seleccionadas en el gráfico</em></article></div>
     <div className="manual-forward-table-scroll"><table className="manual-forward-table"><thead><tr><th>Símbolo</th><th>TP optimizado</th><th>Ops cal. W/L</th><th>PNL cal.</th><th>Balance final Back</th><th>Ops FWD W/L</th><th>PNL forward</th><th>Balance final Forward</th><th>Win rate</th><th>Max DD</th><th>Estado</th></tr></thead><tbody>{manualCombinedRows.map(row => <tr key={row.symbol}><td>{row.symbol}</td><td>{row.targetPercent == null ? '—' : `${row.targetPercent.toFixed(2)}%`}</td><td>{row.calibrationOperations} · {row.calibrationWins}/{row.calibrationLosses}</td><td className={row.calibrationPnl == null ? '' : row.calibrationPnl >= 0 ? 'forward-positive' : 'forward-negative'}>{row.calibrationPnl == null ? '—' : `${row.calibrationPnl >= 0 ? '+' : ''}${row.calibrationPnl.toFixed(2)}`}</td><td>{row.calibrationFinalBalance == null ? '—' : `${row.calibrationFinalBalance.toFixed(2)} USDT`}</td><td>{row.forwardOperations} · {row.forwardWins}/{row.forwardLosses}</td><td className={row.forwardPnl == null ? '' : row.forwardPnl >= 0 ? 'forward-positive' : 'forward-negative'}>{row.forwardPnl == null ? '—' : `${row.forwardPnl >= 0 ? '+' : ''}${row.forwardPnl.toFixed(2)}`}</td><td>{row.forwardFinalBalance == null ? '—' : `${row.forwardFinalBalance.toFixed(2)} USDT`}</td><td>{row.forwardOperations ? `${row.forwardWinRate.toFixed(1)}%` : '—'}</td><td>{row.forwardMaxDrawdownPercent == null ? '—' : `${row.forwardMaxDrawdownPercent.toFixed(2)}%`}</td><td>{row.status === 'READY' ? 'LISTO' : row.status === 'NO_CALIBRATION_OPERATIONS' ? 'SIN OPS CAL.' : row.status === 'NO_FORWARD_OPERATIONS' ? 'SIN OPS FWD.' : 'FALTA HISTORIAL'}</td></tr>)}</tbody></table></div>
   </section> : null;
   const selectedManualBackScan = manualCombinedScanResultsBySymbol[symbol] ?? null;
@@ -5526,7 +5526,7 @@ function Workspace() {
     </div>
     <div className="manual-tracker-summary-row" aria-label="Resultados del Scan Back, símbolo y Forward">
       <article className="manual-control-tile manual-control-tp"><small>TP OBJETIVO</small><div className="manual-target-control"><button type="button" aria-label="Bajar TP en 0.05 puntos porcentuales" title="Bajar TP 0.05%" disabled={manualTrackerTargetPercent <= .05} onClick={() => stepManualTrackerTarget(-1)}>−</button><input className="manual-target-input" type="number" aria-label="TP del Tracker Manual en porcentaje" title="Escribe el TP manualmente (0.05% a 20%)" min="0.05" max="20" step="0.01" value={manualTrackerTargetDraft} onChange={event => setManualTrackerTargetDraft(event.target.value)} onBlur={commitManualTrackerTarget} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /><span className="manual-target-percent">%</span><button type="button" aria-label="Subir TP en 0.05 puntos porcentuales" title="Subir TP 0.05%" disabled={manualTrackerTargetPercent >= 20} onClick={() => stepManualTrackerTarget(1)}>+</button><button type="button" className="manual-optimal-tp-button" aria-label={`Restablecer TP óptimo para ${symbol}`} title={manualTrackerOptimalTargetsBySymbol[symbol] == null ? 'Ejecuta SCAN TP + FORWARD para guardar el TP optimizado de este símbolo' : `Restaurar TP óptimo de ${symbol}: ${manualTrackerOptimalTargetsBySymbol[symbol].toFixed(2)}%`} disabled={manualTrackerOptimalTargetsBySymbol[symbol] == null} onClick={restoreManualTrackerOptimalTarget}>↺</button></div></article>
-      <article className={`manual-control-tile manual-control-scanner-result ${selectedSymbolScannerBack == null ? '' : selectedSymbolScannerBack >= 0 ? 'profit-positive' : 'profit-negative'}`} title="PNL Back del símbolo, el mismo que aparece en su chip de scanner"><small>SCAN BACK · {selectedManualBackScan ? formatManualStudyDuration((selectedManualBackScan.cutTime - selectedManualBackScan.startTime) / 3600) : formatManualStudyDuration(manualForwardBackHours)} · {symbol}</small><strong>{selectedSymbolScannerBack == null ? '—' : `${selectedSymbolScannerBack >= 0 ? '+' : ''}${selectedSymbolScannerBack.toFixed(2)} USDT`}</strong><em>{selectedManualBackScan ? 'Mismo resultado que el chip' : 'Ejecuta Scan TP · Back'}</em></article>
+      <article className={`manual-control-tile manual-control-scanner-result ${selectedSymbolScannerBack == null ? '' : selectedSymbolScannerBack >= 0 ? 'profit-positive' : 'profit-negative'}`} title="PNL Back del símbolo, el mismo que aparece en su chip de scanner"><small>SCAN BACK · {selectedManualBackScan ? formatManualStudyDuration((selectedManualBackScan.cutTime - selectedManualBackScan.startTime) / 3600) : formatManualStudyDuration(manualForwardBackHours)} · {symbol}</small><strong>{selectedSymbolScannerBack == null ? '—' : `${selectedSymbolScannerBack >= 0 ? '+' : ''}${selectedSymbolScannerBack.toFixed(2)} USDT`}</strong><em>{selectedManualBackScan ? selectedManualBackScan.calibrationOperations > 0 ? 'Mismo resultado que el chip' : 'Sin operaciones cerradas en Back' : 'Ejecuta Scan TP · Back'}</em></article>
       <article className="manual-control-tile manual-control-result" title={selectedManualBackScan ? `Mismo PNL Back del chip del scanner (${formatManualStudyDuration((selectedManualBackScan.cutTime - selectedManualBackScan.startTime) / 3600)}).` : `Simulación del Tracker Manual en Back ${formatManualStudyDuration(manualForwardBackHours)} con el TP y N actuales.`}><small>SUMA DEL SÍMBOLO · {symbol}</small><strong className={manualControlPnl >= 0 ? 'tracker-stat-win' : 'tracker-stat-loss'}>{manualControlPnl >= 0 ? '+' : ''}{manualControlPnl.toFixed(4)} USDT</strong><em>Balance {manualControlBalance.toFixed(4)} · {manualControlOperations} ops · {manualControlWins}W/{manualControlLosses}L · {manualControlOperations ? `${(manualControlWins / manualControlOperations * 100).toFixed(1)}% win` : '—'}</em></article>
     </div>
   </section> : null;
