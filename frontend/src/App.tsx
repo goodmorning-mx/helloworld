@@ -265,7 +265,12 @@ type ManualTrackerCutResult = {
   status: 'READY' | 'NOT_ENOUGH_HISTORY' | 'NO_CALIBRATION_OPERATIONS' | 'NO_FORWARD_OPERATIONS' | 'SCAN_ERROR';
 };
 type ManualTpEquityPoint = { targetPercent: number; equity: number; pnl: number; operations: number; wins: number; losses: number };
-type ManualScannerDisplayResult = { source: 'MANUAL' | 'COMBINED'; pnl: number; maxPnl: number; maxBalance: number; targetPercent: number; operations: number; wins: number; losses: number; bars: number; lossLimitPercent?: number };
+type ManualScannerDisplayResult = {
+  source: 'MANUAL' | 'COMBINED'; pnl: number; maxPnl: number; maxBalance: number; targetPercent: number;
+  operations: number; wins: number; losses: number; bars: number; lossLimitPercent?: number;
+  operationDetails?: TrackerVirtualOperation[]; forwardOperationDetails?: TrackerVirtualOperation[];
+  startTime?: number; finishTime?: number; curveSignature?: string;
+};
 type ManualScannerCombinedResult = ManualTrackerCutResult & {
   symbol: string;
   startTime: number;
@@ -2271,6 +2276,7 @@ function Workspace() {
   manualScannerBarsBySymbolRef.current = manualScannerBarsBySymbol;
   const [manualCombinedScanResultsBySymbol, setManualCombinedScanResultsBySymbol] = useState<Record<string, ManualScannerCombinedResult>>({});
   const [manualScannerCachedResultsBySymbol, setManualScannerCachedResultsBySymbol] = useState<Record<string, ManualScannerDisplayResult>>({});
+  const manualScannerDisplayResultsRef = useRef<Record<string, ManualScannerDisplayResult | null>>({});
   const [manualForwardStartBySymbol, setManualForwardStartBySymbol] = useState<Record<string, number>>(() => {
     try {
       const stored = JSON.parse(localStorage.getItem('helloworld-manual-forward-start-by-symbol') ?? '{}') as Record<string, unknown>;
@@ -4913,9 +4919,8 @@ function Workspace() {
     }
     let active = true;
     const lastResultForSymbol = manualForwardCutStudy?.symbol === symbol ? manualForwardCutStudy.result : undefined;
-    setManualForwardCutStudy({ symbol, startTime: committedManualForwardStartTime, cutTime, forwardStartTime: committedManualForwardTestStartTime, forwardFinishTime: committedManualForwardTestFinishTime, loading: true, result: lastResultForSymbol });
     const fitBars = manualForwardClosedBars.slice(startIndex, cutIndex + 1);
-    const fitKey = `${symbol}:${manualCombinedCacheSignature(fitBars, {
+    const fitSignature = manualCombinedCacheSignature(fitBars, {
       startIndex: 0,
       cutIndex: fitBars.length - 1,
       forwardStartIndex: fitBars.length,
@@ -4923,7 +4928,24 @@ function Workspace() {
       period: manualTrackerEffectivePeriod,
       stop: manualTrackerStopPercent,
       leverage: manualTrackerLeverage,
-    })}`;
+    });
+    const selectedScan = manualScannerDisplayResultsRef.current[symbol];
+    const selectedScanMatches = selectedScan?.operationDetails?.length
+      && selectedScan.curveSignature === fitSignature
+      && selectedScan.targetPercent === manualTrackerTargetPercent
+      && selectedScan.startTime === committedManualForwardStartTime
+      && selectedScan.finishTime === committedManualForwardCutTime;
+    if (selectedScanMatches) {
+      const combinedScan = selectedScan.source === 'COMBINED' ? manualCombinedScanResultsBySymbol[symbol] : null;
+      if (combinedScan?.calibrationCurveSignature === fitSignature && combinedScan.targetPercent === selectedScan.targetPercent) {
+        setManualForwardCutStudy({ symbol, startTime: committedManualForwardStartTime, cutTime, forwardStartTime: committedManualForwardTestStartTime, forwardFinishTime: committedManualForwardTestFinishTime, loading: false, result: combinedScan });
+      } else {
+        setManualForwardCutStudy(null);
+      }
+      return;
+    }
+    setManualForwardCutStudy({ symbol, startTime: committedManualForwardStartTime, cutTime, forwardStartTime: committedManualForwardTestStartTime, forwardFinishTime: committedManualForwardTestFinishTime, loading: true, result: lastResultForSymbol });
+    const fitKey = `${symbol}:${fitSignature}`;
     const cachedFit = manualForwardFitRef.current?.key === fitKey ? manualForwardFitRef.current : null;
     void analyzeManualTrackerForwardAtCut(
       manualForwardClosedBars,
@@ -4945,7 +4967,7 @@ function Workspace() {
       if (active) setManualForwardCutStudy({ symbol, startTime: committedManualForwardStartTime, cutTime, forwardStartTime: committedManualForwardTestStartTime, forwardFinishTime: committedManualForwardTestFinishTime, loading: false, result: lastResultForSymbol, error: error instanceof Error ? error.message : 'No se pudo calcular el forward.' });
     });
     return () => { active = false; };
-  }, [showManualTracker, broker, symbolHistoryReady, symbol, replayState.active, manualForwardClosedBars, manualForwardStartIndex, committedManualForwardStartTime, committedManualForwardCutTime, committedManualForwardTestStartIndex, committedManualForwardTestStartTime, committedManualForwardTestFinishIndex, committedManualForwardTestFinishTime, manualTrackerEffectivePeriod, manualForwardMinSegmentBars, manualTrackerStopPercent, manualTrackerLeverage]);
+  }, [showManualTracker, broker, symbolHistoryReady, symbol, replayState.active, manualForwardClosedBars, manualForwardStartIndex, committedManualForwardStartTime, committedManualForwardCutTime, committedManualForwardTestStartIndex, committedManualForwardTestStartTime, committedManualForwardTestFinishIndex, committedManualForwardTestFinishTime, manualTrackerEffectivePeriod, manualForwardMinSegmentBars, manualTrackerStopPercent, manualTrackerLeverage, manualTrackerTargetPercent, manualCombinedScanResultsBySymbol]);
 
   function manualForwardIndexAtClientX(clientX: number) {
     const bounds = chartStage.current?.getBoundingClientRect();
@@ -4969,13 +4991,34 @@ function Workspace() {
   }
 
   function selectManualScannerSymbol(nextSymbol: string) {
+    const scanned = manualScannerDisplayResultsRef.current[nextSymbol];
+    const scannedWindow = scanned && Number.isFinite(scanned.startTime) && Number.isFinite(scanned.finishTime) && Number(scanned.finishTime) > Number(scanned.startTime)
+      ? { startTime: Number(scanned.startTime), finishTime: Number(scanned.finishTime) }
+      : null;
     if (nextSymbol !== symbol) {
-      // A scanner-chip selection starts a fresh Back/Forward view for that
-      // symbol: default Back window and a zero-length Forward segment.
-      setManualForwardStartBySymbol(current => { const next = { ...current }; delete next[nextSymbol]; return next; });
-      setManualForwardBoundaryBySymbol(current => { const next = { ...current }; delete next[nextSymbol]; return next; });
+      if (!scannedWindow) {
+        setManualForwardStartBySymbol(current => { const next = { ...current }; delete next[nextSymbol]; return next; });
+        setManualForwardBoundaryBySymbol(current => { const next = { ...current }; delete next[nextSymbol]; return next; });
+      }
       manualForwardFitRef.current = null;
       setManualForwardCutStudy(null);
+    }
+    // Load the exact scan window and TP so the chart shows the operation
+    // records that produced this chip, including when reselecting the active chip.
+    if (scannedWindow) {
+      setManualForwardStartBySymbol(current => ({ ...current, [nextSymbol]: scannedWindow.startTime }));
+      setManualForwardBoundaryBySymbol(current => ({ ...current, [nextSymbol]: scannedWindow.finishTime }));
+      manualCombinedWindowRef.current = scannedWindow;
+    }
+    if (scanned && Number.isFinite(scanned.targetPercent)) {
+      setManualTrackerTargetPercent(scanned.targetPercent);
+      setManualTrackerTargetDraft(scanned.targetPercent.toFixed(2));
+      localStorage.setItem('helloworld-manual-tracker-tp-percent', String(scanned.targetPercent));
+      setManualTrackerTargetsBySymbol(current => {
+        const next = { ...current, [nextSymbol]: scanned.targetPercent };
+        localStorage.setItem('helloworld-manual-tracker-tp-by-symbol', JSON.stringify(next));
+        return next;
+      });
     }
     setLabRecommendations(null);
     setSymbol(nextSymbol);
@@ -5073,6 +5116,83 @@ function Workspace() {
     return { operations, elapsedMs: performance.now() - startedAt, lossLimitPercent };
   }, [showManualTracker, manualTrackerBackBars, manualTrackerLevels, manualTrackerEffectivePeriod, manualTrackerPeriodDraft, manualTrackerTargetPercent, manualTrackerStopPercent, manualTrackerLeverage, paperAssistRevision, symbol, broker]);
   const manualTrackerOperations = manualTrackerComputation.operations;
+  const manualScannerResultsBySymbol = useMemo<Record<string, ManualScannerDisplayResult | null>>(() => Object.fromEntries(activeMarketSymbols.map(candidate => {
+    const combined = manualCombinedScanResultsBySymbol[candidate.symbol];
+    if (combined && combined.calibrationOperations === 0) return [candidate.symbol, null] as const;
+    if (combined) return [candidate.symbol, {
+      source: 'COMBINED' as const,
+      pnl: combined.calibrationPnl ?? 0,
+      maxBalance: Math.max(MANUAL_TRACKER_INITIAL_BALANCE_USDT, ...combined.calibrationOperationDetails.map(operation => operation.balanceAfter ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT)),
+      maxPnl: Math.max(0, ...combined.calibrationOperationDetails.map(operation => (operation.balanceAfter ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT) - MANUAL_TRACKER_INITIAL_BALANCE_USDT)),
+      targetPercent: combined.targetPercent ?? manualTrackerTargetsBySymbol[candidate.symbol] ?? manualTrackerFallbackTargetRef.current,
+      operations: combined.calibrationOperations,
+      wins: combined.calibrationWins,
+      losses: combined.calibrationLosses,
+      bars: Math.max(0, Math.round((combined.cutTime - combined.startTime) / 60)),
+      lossLimitPercent: combined.lossLimitPercent ?? undefined,
+      operationDetails: combined.calibrationOperationDetails,
+      forwardOperationDetails: combined.forwardOperationDetails,
+      startTime: combined.startTime,
+      finishTime: combined.cutTime,
+      curveSignature: combined.calibrationCurveSignature,
+    }] as const;
+    const bars = (manualScannerBarsBySymbol[candidate.symbol] ?? []).slice(-480);
+    if (bars.length <= manualTrackerEffectivePeriod) {
+      const cached = manualScannerCachedResultsBySymbol[candidate.symbol];
+      return [candidate.symbol, cached?.operationDetails ? cached : null] as const;
+    }
+    const rawOperations = runTrackerVisualSimulation(
+      bars,
+      manualTrackerEffectivePeriod,
+      manualTrackerStopPercent,
+      manualTrackerTargetsBySymbol[candidate.symbol] ?? (candidate.symbol === symbol ? manualTrackerTargetPercent : manualTrackerFallbackTargetRef.current),
+      MANUAL_TRACKER_INITIAL_BALANCE_USDT,
+      100,
+      candidate.leverage ?? manualTrackerLeverage,
+      true,
+      null,
+      undefined,
+      true,
+    ).filter(operation => operation.closed);
+    const limit = findBestTrackerLossLimit(rawOperations, manualTrackerStopPercent).limit;
+    const operations = runTrackerVisualSimulation(
+      bars, manualTrackerEffectivePeriod, manualTrackerStopPercent,
+      manualTrackerTargetsBySymbol[candidate.symbol] ?? (candidate.symbol === symbol ? manualTrackerTargetPercent : manualTrackerFallbackTargetRef.current),
+      MANUAL_TRACKER_INITIAL_BALANCE_USDT, 100, candidate.leverage ?? manualTrackerLeverage, true, null, undefined,
+      true, Math.max(1, Math.round(manualTrackerEffectivePeriod)), limit,
+    ).filter(operation => operation.closed);
+    const pnl = operations.reduce((total, operation) => total + operation.pnl, 0);
+    const targetPercent = manualTrackerTargetsBySymbol[candidate.symbol] ?? (candidate.symbol === symbol ? manualTrackerTargetPercent : manualTrackerFallbackTargetRef.current);
+    const leverage = candidate.leverage ?? manualTrackerLeverage;
+    const curveSignature = manualCombinedCacheSignature(bars, { startIndex: 0, cutIndex: bars.length - 1, forwardStartIndex: bars.length, forwardEndIndex: bars.length, period: manualTrackerEffectivePeriod, stop: manualTrackerStopPercent, leverage });
+    const maxBalance = Math.max(MANUAL_TRACKER_INITIAL_BALANCE_USDT, ...operations.map(operation => operation.balanceAfter ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT));
+    return [candidate.symbol, { source: 'MANUAL' as const, pnl, maxPnl: maxBalance - MANUAL_TRACKER_INITIAL_BALANCE_USDT, maxBalance, targetPercent, operations: operations.length, wins: operations.filter(operation => operation.status === 'CLOSED - WIN').length, losses: operations.filter(operation => operation.status === 'CLOSED - FAILED').length, bars: bars.length, lossLimitPercent: limit, operationDetails: operations, startTime: Number(bars[0]?.time), finishTime: Number(bars[bars.length - 1]?.time), curveSignature }] as const;
+  })), [activeMarketSymbols, manualCombinedScanResultsBySymbol, manualScannerBarsBySymbol, manualScannerCachedResultsBySymbol, manualTrackerEffectivePeriod, manualTrackerStopPercent, manualTrackerTargetPercent, manualTrackerLeverage, manualTrackerTargetsBySymbol, symbol]);
+  manualScannerDisplayResultsRef.current = manualScannerResultsBySymbol;
+  const selectedManualScannerResult = manualScannerResultsBySymbol[symbol] ?? null;
+  const manualBackCurveSignature = manualTrackerBackBars.length > manualTrackerEffectivePeriod
+    ? manualCombinedCacheSignature(manualTrackerBackBars, {
+      startIndex: 0,
+      cutIndex: manualTrackerBackBars.length - 1,
+      forwardStartIndex: manualTrackerBackBars.length,
+      forwardEndIndex: manualTrackerBackBars.length,
+      period: manualTrackerEffectivePeriod,
+      stop: manualTrackerStopPercent,
+      leverage: manualTrackerLeverage,
+    })
+    : null;
+  const selectedManualScanMatchesCurrent = Boolean(
+    selectedManualScannerResult?.operationDetails
+    && selectedManualScannerResult.curveSignature
+    && selectedManualScannerResult.curveSignature === manualBackCurveSignature
+    && Number.isFinite(selectedManualScannerResult.targetPercent)
+    && Math.abs(selectedManualScannerResult.targetPercent - manualTrackerTargetPercent) < 1e-8
+    && selectedManualScannerResult.startTime === committedManualForwardStartTime
+    && selectedManualScannerResult.finishTime === committedManualForwardCutTime,
+  );
+  const manualBackDisplayOperations = selectedManualScanMatchesCurrent
+    ? selectedManualScannerResult?.operationDetails ?? []
+    : manualTrackerOperations;
   const secondaryReturnPoints = useMemo(() => {
     if (!showManualTracker || !manualTrackerBackBars.length) return [] as Array<{ time: number; price: number; comparisonTime: number; comparisonPrice: number; side: 'long' | 'short' }>;
     const ssl = calculateSslChannel(manualTrackerBackBars, sslPeriod);
@@ -5094,10 +5214,11 @@ function Workspace() {
           priorBodyMinTime = previousBar.time;
         }
       }
-      for (const operation of manualTrackerOperations) {
+      for (const operation of manualBackDisplayOperations) {
         // Manual Tracker times are shifted one minute to show close fills;
         // restrict markers to the interval in which that operation existed.
-        if (bar.time < operation.start.time || bar.time > operation.end.time) continue;
+        const displayOffset = selectedManualScanMatchesCurrent ? 0 : 60;
+        if (bar.time < operation.start.time - displayOffset || bar.time > operation.end.time - displayOffset) continue;
         const oppositeSsl = ssl.regimeAge[index] > 0 && (operation.side === 'long' ? !ssl.bullish[index] : ssl.bullish[index]);
         // During adverse SSL, LONG marks an upward return through the prior
         // body maximum; SHORT mirrors it with a downward return below the prior
@@ -5114,7 +5235,7 @@ function Workspace() {
       }
     }
     return points;
-  }, [showManualTracker, manualTrackerBackBars, manualTrackerOperations, secondaryTrackerEffectivePeriod, sslPeriod]);
+  }, [showManualTracker, manualTrackerBackBars, manualBackDisplayOperations, selectedManualScanMatchesCurrent, secondaryTrackerEffectivePeriod, sslPeriod]);
   const latestActiveTrackerBar = candleBarsRef.current[candleBarsRef.current.length - 1];
   const activeTrackerMark = broker === 'binance'
     ? binanceLivePriceRef.current?.symbol === symbol && Date.now() - binanceLivePriceRef.current.receivedAt <= 5_000 ? binanceLivePriceRef.current : null
@@ -5122,8 +5243,17 @@ function Workspace() {
   const currentManualForwardCutStudy = manualForwardCutStudy?.symbol === symbol ? manualForwardCutStudy : null;
   const currentManualForwardCutResult = currentManualForwardCutStudy?.result;
   const selectedManualCombinedScan = manualCombinedScanResultsBySymbol[symbol] ?? null;
-  const hasSelectedManualScan = selectedManualCombinedScan !== null;
-  const hasForwardCalibration = hasSelectedManualScan || currentManualForwardCutResult != null;
+  const activeManualBackOperations = selectedManualScanMatchesCurrent
+    ? selectedManualScannerResult?.operationDetails ?? []
+    : currentManualForwardCutStudy && !currentManualForwardCutStudy.loading && currentManualForwardCutResult
+      ? currentManualForwardCutResult.calibrationOperationDetails
+      : manualTrackerOperations;
+  const activeManualCombinedResult = selectedManualScanMatchesCurrent && selectedManualScannerResult?.source === 'COMBINED'
+    ? selectedManualCombinedScan
+    : currentManualForwardCutStudy && !currentManualForwardCutStudy.loading
+      ? currentManualForwardCutResult ?? null
+      : null;
+  const hasForwardCalibration = selectedManualScanMatchesCurrent || Boolean(currentManualForwardCutStudy && !currentManualForwardCutStudy.loading && currentManualForwardCutResult);
   const manualTrackerDrawings: Drawing[] = showManualTracker && !hasForwardCalibration ? manualTrackerOperations.filter(operation => operation.closed).slice(-120).map(operation => ({
     id: `manual-${operation.id}`,
     symbol,
@@ -5197,10 +5327,10 @@ function Workspace() {
       realMinRoe: operation.realMinRoe,
     });
   const calibrationStudyDrawings: Drawing[] = showManualTracker && broker === 'binance' && !replayState.active && hasForwardCalibration
-    ? (currentManualForwardCutResult?.calibrationOperationDetails ?? selectedManualCombinedScan?.calibrationOperationDetails ?? manualTrackerOperations).filter(operation => operation.closed).slice(-120).map(operation => mapForwardStudyOperation(operation, 'CALIBRATION'))
+    ? activeManualBackOperations.filter(operation => operation.closed).slice(-120).map(operation => mapForwardStudyOperation(operation, 'CALIBRATION'))
     : [];
-  const forwardStudyDrawings: Drawing[] = showManualTracker && broker === 'binance' && !replayState.active && (currentManualForwardCutResult?.status === 'READY' || selectedManualCombinedScan?.status === 'READY')
-    ? (currentManualForwardCutResult?.forwardOperationDetails ?? selectedManualCombinedScan?.forwardOperationDetails ?? []).map(operation => mapForwardStudyOperation(operation, 'FORWARD'))
+  const forwardStudyDrawings: Drawing[] = showManualTracker && broker === 'binance' && !replayState.active && activeManualCombinedResult?.status === 'READY'
+    ? (activeManualCombinedResult.forwardOperationDetails ?? []).map(operation => mapForwardStudyOperation(operation, 'FORWARD'))
     : [];
   const trackerCanonicalAnalysis = broker === 'binance' && !replayState.active && trackerScannerDetail?.symbol === symbol && trackerScannerDetail.operation_details ? trackerScannerDetail : null;
   const trackerClosedOperations = trackerVirtualOperations.filter(operation => operation.closed);
@@ -5436,47 +5566,6 @@ function Workspace() {
     if (rightResult == null) return -1;
     return rightResult - leftResult || left.symbol.localeCompare(right.symbol);
   });
-  const manualScannerResultsBySymbol = useMemo<Record<string, ManualScannerDisplayResult | null>>(() => Object.fromEntries(activeMarketSymbols.map(candidate => {
-    const combined = manualCombinedScanResultsBySymbol[candidate.symbol];
-    if (combined && combined.calibrationOperations === 0) return [candidate.symbol, null] as const;
-    if (combined) return [candidate.symbol, {
-      source: 'COMBINED' as const,
-      pnl: combined.calibrationPnl ?? 0,
-      maxBalance: Math.max(MANUAL_TRACKER_INITIAL_BALANCE_USDT, ...combined.calibrationOperationDetails.map(operation => operation.balanceAfter ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT)),
-      maxPnl: Math.max(0, ...combined.calibrationOperationDetails.map(operation => (operation.balanceAfter ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT) - MANUAL_TRACKER_INITIAL_BALANCE_USDT)),
-      targetPercent: combined.targetPercent ?? manualTrackerTargetsBySymbol[candidate.symbol] ?? manualTrackerFallbackTargetRef.current,
-      operations: combined.calibrationOperations,
-      wins: combined.calibrationWins,
-      losses: combined.calibrationLosses,
-      bars: Math.max(0, Math.round((combined.cutTime - combined.startTime) / 60)),
-      lossLimitPercent: combined.lossLimitPercent ?? undefined,
-    }] as const;
-    const bars = (manualScannerBarsBySymbol[candidate.symbol] ?? []).slice(-480);
-    if (bars.length <= manualTrackerEffectivePeriod) return [candidate.symbol, manualScannerCachedResultsBySymbol[candidate.symbol] ?? null] as const;
-    const rawOperations = runTrackerVisualSimulation(
-      bars,
-      manualTrackerEffectivePeriod,
-      manualTrackerStopPercent,
-      manualTrackerTargetsBySymbol[candidate.symbol] ?? (candidate.symbol === symbol ? manualTrackerTargetPercent : manualTrackerFallbackTargetRef.current),
-      MANUAL_TRACKER_INITIAL_BALANCE_USDT,
-      100,
-      candidate.leverage ?? manualTrackerLeverage,
-      true,
-      null,
-      undefined,
-      true,
-    ).filter(operation => operation.closed);
-    const limit = findBestTrackerLossLimit(rawOperations, manualTrackerStopPercent).limit;
-    const operations = runTrackerVisualSimulation(
-      bars, manualTrackerEffectivePeriod, manualTrackerStopPercent,
-      manualTrackerTargetsBySymbol[candidate.symbol] ?? (candidate.symbol === symbol ? manualTrackerTargetPercent : manualTrackerFallbackTargetRef.current),
-      MANUAL_TRACKER_INITIAL_BALANCE_USDT, 100, candidate.leverage ?? manualTrackerLeverage, true, null, undefined,
-      true, Math.max(1, Math.round(manualTrackerEffectivePeriod)), limit,
-    ).filter(operation => operation.closed);
-    const pnl = operations.reduce((total, operation) => total + operation.pnl, 0);
-    const maxBalance = Math.max(MANUAL_TRACKER_INITIAL_BALANCE_USDT, ...operations.map(operation => operation.balanceAfter ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT));
-    return [candidate.symbol, { source: 'MANUAL' as const, pnl, maxPnl: maxBalance - MANUAL_TRACKER_INITIAL_BALANCE_USDT, maxBalance, targetPercent: manualTrackerTargetsBySymbol[candidate.symbol] ?? (candidate.symbol === symbol ? manualTrackerTargetPercent : manualTrackerFallbackTargetRef.current), operations: operations.length, wins: operations.filter(operation => operation.status === 'CLOSED - WIN').length, losses: operations.filter(operation => operation.status === 'CLOSED - FAILED').length, bars: bars.length, lossLimitPercent: limit }] as const;
-  })), [activeMarketSymbols, manualCombinedScanResultsBySymbol, manualScannerBarsBySymbol, manualScannerCachedResultsBySymbol, manualTrackerEffectivePeriod, manualTrackerStopPercent, manualTrackerTargetPercent, manualTrackerLeverage, manualTrackerTargetsBySymbol, symbol]);
   useEffect(() => {
     for (const [candidateSymbol, result] of Object.entries(manualScannerResultsBySymbol)) {
       if (!result || result.source !== 'MANUAL') continue;
@@ -5745,7 +5834,7 @@ function Workspace() {
   const trackerRawClosePoints = trackerRawSeries.map((operation, index) => trackerRawPoint(operation.bodyAveragePercentAtClose, index));
   const trackerFactorPanel = showTracker ? <section className="tracker-factor-panel" aria-label="Relación temporal de volatilidad y TP"><div className="tracker-equity-title"><span>Relación temporal · WIN</span><small>TP / N AP · N CIERRE / N AP</small></div>{trackerFactorSeries.length ? <svg className="tracker-factor-chart" viewBox={`0 0 ${trackerFactorChartWidth} ${trackerFactorChartHeight}`} role="img" aria-label="Factores de TP y volatilidad de operaciones ganadoras"><line x1={trackerFactorChartPadding.left} y1={trackerFactorChartHeight - trackerFactorChartPadding.bottom} x2={trackerFactorChartWidth - trackerFactorChartPadding.right} y2={trackerFactorChartHeight - trackerFactorChartPadding.bottom} className="tracker-factor-axis" /><polyline points={trackerTpFactorPoints.map(point => `${point.x.toFixed(2)},${point.y.toFixed(2)}`).join(' ')} className="tracker-factor-tp-line" /><polyline points={trackerVolatilityRatioPoints.map(point => `${point.x.toFixed(2)},${point.y.toFixed(2)}`).join(' ')} className="tracker-factor-volatility-line" />{trackerFactorSeries.map((point, index) => <g key={`${point.time}-${index}`}><circle cx={trackerTpFactorPoints[index].x} cy={trackerTpFactorPoints[index].y} r="4" className="tracker-factor-tp-dot"><title>{new Date(point.time * 1000).toLocaleString('es-MX', { timeZone: timezone })} · TP/N AP {point.tpFactor.toFixed(2)}x</title></circle><circle cx={trackerVolatilityRatioPoints[index].x} cy={trackerVolatilityRatioPoints[index].y} r="4" className="tracker-factor-volatility-dot"><title>{new Date(point.time * 1000).toLocaleString('es-MX', { timeZone: timezone })} · N cierre/N AP {point.volatilityRatio.toFixed(2)}x</title></circle></g>)}</svg> : <p className="tracker-equity-empty">Aún no hay suficientes WIN para graficar la relación.</p>}<div className="tracker-factor-legend"><span><i className="tracker-factor-tp-swatch" /> TP / N AP</span><span><i className="tracker-factor-volatility-swatch" /> N CIERRE / N AP</span></div></section> : null;
   const trackerRawFactorPanel = showTracker ? <section className="tracker-factor-panel" aria-label="Valores absolutos de volatilidad y TP"><div className="tracker-equity-title"><span>Valores absolutos · WIN</span><small>porcentaje real de cada operación</small></div>{trackerRawSeries.length ? <svg className="tracker-factor-chart" viewBox={`0 0 ${trackerFactorChartWidth} ${trackerFactorChartHeight}`} role="img" aria-label="Valores absolutos de TP y volatilidad"><line x1={trackerFactorChartPadding.left} y1={trackerFactorChartHeight - trackerFactorChartPadding.bottom} x2={trackerFactorChartWidth - trackerFactorChartPadding.right} y2={trackerFactorChartHeight - trackerFactorChartPadding.bottom} className="tracker-factor-axis" /><polyline points={trackerRawTpPoints.map(point => `${point.x.toFixed(2)},${point.y.toFixed(2)}`).join(' ')} className="tracker-factor-tp-line" /><polyline points={trackerRawOpenPoints.map(point => `${point.x.toFixed(2)},${point.y.toFixed(2)}`).join(' ')} className="tracker-factor-open-line" /><polyline points={trackerRawClosePoints.map(point => `${point.x.toFixed(2)},${point.y.toFixed(2)}`).join(' ')} className="tracker-factor-volatility-line" />{trackerRawSeries.map((operation, index) => <g key={`raw-${operation.id}`}><circle cx={trackerRawTpPoints[index].x} cy={trackerRawTpPoints[index].y} r="4" className="tracker-factor-tp-dot"><title>TP FINAL {operation.finalTargetPercent.toFixed(3)}%</title></circle><circle cx={trackerRawOpenPoints[index].x} cy={trackerRawOpenPoints[index].y} r="4" className="tracker-factor-open-dot"><title>N AP {operation.bodyAveragePercentAtOpen.toFixed(3)}%</title></circle><circle cx={trackerRawClosePoints[index].x} cy={trackerRawClosePoints[index].y} r="4" className="tracker-factor-volatility-dot"><title>N CIERRE {operation.bodyAveragePercentAtClose.toFixed(3)}%</title></circle></g>)}</svg> : <p className="tracker-equity-empty">Aún no hay WIN para graficar.</p>}<div className="tracker-factor-legend"><span><i className="tracker-factor-tp-swatch" /> TP FINAL</span><span><i className="tracker-factor-open-swatch" /> N AP</span><span><i className="tracker-factor-volatility-swatch" /> N CIERRE</span></div></section> : null;
-  const manualTrackerClosed = manualTrackerOperations.filter(operation => operation.closed);
+  const manualTrackerClosed = activeManualBackOperations.filter(operation => operation.closed);
   const manualTrackerWins = manualTrackerClosed.filter(operation => operation.status === 'CLOSED - WIN').length;
   const manualTrackerLosses = manualTrackerClosed.filter(operation => operation.status === 'CLOSED - FAILED').length;
   const manualTrackerClosedPnl = manualTrackerClosed.reduce((sum, operation) => sum + operation.pnl, 0);
@@ -5769,14 +5858,18 @@ function Workspace() {
   const manualControlOperations = manualTrackerClosed.length;
   const manualControlWins = manualTrackerWins;
   const manualControlLosses = manualTrackerLosses;
-  const selectedManualForwardSource = currentManualForwardCutResult ?? selectedManualCombinedScan;
-  const manualTrackerLossLimitPercent = currentManualForwardCutResult?.lossLimitPercent ?? selectedManualCombinedScan?.lossLimitPercent ?? manualTrackerComputation.lossLimitPercent;
+  const selectedManualForwardSource = selectedManualScanMatchesCurrent
+    ? (selectedManualScannerResult?.source === 'COMBINED' ? selectedManualCombinedScan : null)
+    : currentManualForwardCutResult ?? selectedManualCombinedScan;
+  const manualTrackerLossLimitPercent = selectedManualScanMatchesCurrent
+    ? selectedManualScannerResult?.lossLimitPercent ?? 0
+    : currentManualForwardCutResult?.lossLimitPercent ?? selectedManualCombinedScan?.lossLimitPercent ?? manualTrackerComputation.lossLimitPercent;
   const manualForwardTrackerOperations = selectedManualForwardSource?.forwardOperationDetails.filter(operation => operation.closed) ?? [];
   const manualForwardTrackerPnl = manualForwardTrackerOperations.reduce((sum, operation) => sum + operation.pnl, 0);
   const manualForwardTrackerMaxBalance = Math.max(MANUAL_TRACKER_INITIAL_BALANCE_USDT, ...manualForwardTrackerOperations.map(operation => operation.balanceAfter ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT));
   const manualForwardTrackerPnlReady = selectedManualForwardSource?.status === 'READY' || selectedManualForwardSource?.status === 'NO_FORWARD_OPERATIONS';
-  const currentBackMaxBalance = Math.max(MANUAL_TRACKER_INITIAL_BALANCE_USDT, ...(currentManualForwardCutResult?.calibrationOperationDetails ?? []).filter(operation => operation.closed).map(operation => operation.balanceAfter ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT));
-  const currentForwardMaxBalance = Math.max(MANUAL_TRACKER_INITIAL_BALANCE_USDT, ...(currentManualForwardCutResult?.forwardOperationDetails ?? []).filter(operation => operation.closed).map(operation => operation.balanceAfter ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT));
+  const currentBackMaxBalance = Math.max(MANUAL_TRACKER_INITIAL_BALANCE_USDT, ...manualTrackerClosed.map(operation => operation.balanceAfter ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT));
+  const currentForwardMaxBalance = Math.max(MANUAL_TRACKER_INITIAL_BALANCE_USDT, ...(selectedManualForwardSource?.forwardOperationDetails ?? []).filter(operation => operation.closed).map(operation => operation.balanceAfter ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT));
   const manualTrackerControlCard = showManualTracker ? <section className="manual-tracker-control-card" aria-label={`Parámetros y resultado del Tracker Manual para ${symbol}`}>
     <header><span>TRACKER MANUAL · {symbol}</span><small>BACK {formatManualStudyDuration(manualForwardBackHours)} · FORWARD {formatManualStudyDuration(manualForwardEvaluationHours)} · INICIAL 100 USDT</small></header>
     <div className="manual-tracker-control-grid">
@@ -5799,9 +5892,9 @@ function Workspace() {
     </div>
   </section> : null;
   const manualBalancePanel = showManualTracker && broker === 'binance' && symbolHistoryReady ? <section className="manual-balance-panel" aria-label={`Curva de balance del Tracker Manual Back para ${symbol}`}>
-    <header><div><span>TRACKER MANUAL · BACK {formatManualStudyDuration(manualForwardBackHours)} · N {manualTrackerEffectivePeriod}</span><strong>BALANCE POR OPERACIÓN · {symbol}</strong></div><small>TP {manualTrackerTargetPercent.toFixed(2)}% · BASE 100 USDT · {manualTrackerOperations.filter(operation => operation.closed).length} OPS</small></header>
-    {manualTrackerOperations.some(operation => operation.closed)
-      ? <ManualBalanceEquityChart key={`${symbol}:${manualTrackerEffectivePeriod}:${manualTrackerTargetPercent}:${committedManualForwardStartTime}:${committedManualForwardCutTime}`} operations={manualTrackerOperations.filter(operation => operation.closed)} />
+    <header><div><span>TRACKER MANUAL · BACK {formatManualStudyDuration(manualForwardBackHours)} · N {manualTrackerEffectivePeriod}</span><strong>BALANCE POR OPERACIÓN · {symbol}</strong></div><small>{selectedManualScanMatchesCurrent ? 'MISMO SCAN DEL CHIP · ' : ''}TP {manualTrackerTargetPercent.toFixed(2)}% · BASE 100 USDT · {manualBackDisplayOperations.filter(operation => operation.closed).length} OPS</small></header>
+    {manualBackDisplayOperations.some(operation => operation.closed)
+      ? <ManualBalanceEquityChart key={`${symbol}:${selectedManualScanMatchesCurrent ? selectedManualScannerResult?.curveSignature : 'tracker'}:${manualTrackerEffectivePeriod}:${manualTrackerTargetPercent}:${committedManualForwardStartTime}:${committedManualForwardCutTime}`} operations={manualBackDisplayOperations.filter(operation => operation.closed)} />
       : <p className="manual-balance-message">El tramo Back todavía no tiene operaciones cerradas.</p>}
   </section> : null;
   const manualForwardCutStatus = replayState.active
