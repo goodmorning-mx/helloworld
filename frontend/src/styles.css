@@ -448,37 +448,12 @@
 .manual-leverage-indicator { display: inline-flex; flex: 0 0 auto; align-items: center; min-height: 25px; padding: .2rem .35rem; border: 1px solid #286779; border-radius: 5px; background: #102027; color: #67dcf4; font: 800 .58rem 'DM Mono', monospace; }
 .manual-period-indicator { width: 2.45rem; min-height: 25px; padding: .15rem .25rem; border: 1px solid #725aa7; border-radius: 5px; color: #f4ecff; background: #100d1a; font: 800 .65rem 'DM Mono', monospace; text-align: center; }
 .manual-tracker-chart-layout { display: flex; min-width: 0; flex-direction: column; }.manual-tracker-control-card { margin: .55rem 0 .75rem; padding: .6rem; border: 1px solid #4e3e71; border-radius: 9px; background: linear-gradient(110deg, #11131d, #111820 62%, #10201b); box-shadow: inset 3px 0 #a78bfa; }
-.manual-tp-equity-panel { min-width: 0; margin: .65rem 0 .9rem; padding: .65rem .8rem; border: 1px solid #315365; border-radius: 9px; background: linear-gradient(115deg, #0d161e, #10161c 58%, #17180f); }
-.manual-tp-equity-panel > header { display: flex; align-items: center; justify-content: space-between; gap: .7rem; margin-bottom: .3rem; }
-.manual-tp-equity-panel > header div { display: grid; gap: .18rem; }
-.manual-tp-equity-panel > header span { color: #67d9ec; font: 600 .5rem 'DM Mono', monospace; letter-spacing: .1em; }
-.manual-tp-equity-panel > header strong { color: #e8edf5; font: 800 .72rem 'DM Mono', monospace; }
-.manual-tp-equity-panel > header small { color: #b9a45c; font: 600 .53rem 'DM Mono', monospace; text-align: right; }
-.manual-tp-equity-chart-wrap { position: relative; min-width: 0; }
-.manual-tp-equity-chart { display: block; width: 100%; height: 245px; overflow: visible; }
-.manual-tp-equity-gridline { stroke: #273642; stroke-width: 1; }
-.manual-tp-equity-axis-label { fill: #8ea3b4; font: 10px 'DM Mono', monospace; }
-.manual-tp-equity-axis-title { fill: #9aafbe; font: 700 9px 'DM Mono', monospace; letter-spacing: .08em; }
-.manual-tp-equity-curve { fill: none; stroke: #38d9ed; stroke-width: 2.2; stroke-linejoin: round; stroke-linecap: round; }
-.manual-tp-equity-sample { fill: #7be9f5; opacity: .58; }
-.manual-tp-equity-optimal-guide { stroke: #f5c451; stroke-width: 1.25; stroke-dasharray: 4 4; opacity: .8; }
-.manual-tp-equity-optimal-point { fill: #f5c451; stroke: #fff1b8; stroke-width: 2; }
-.manual-tp-equity-selected-guide { stroke: #f3f7fb; stroke-width: 1; stroke-dasharray: 2 4; opacity: .7; }
-.manual-tp-equity-selected-point { fill: #38d9ed; stroke: #effdff; stroke-width: 2; }
-.manual-tp-equity-hover-guide { stroke: #e9f6fa; stroke-width: 1; stroke-dasharray: 3 3; opacity: .75; pointer-events: none; }
-.manual-tp-equity-hover-point { fill: #38d9ed; stroke: #fff; stroke-width: 2.5; filter: drop-shadow(0 0 4px #38d9ed); pointer-events: none; }
-.manual-tp-equity-tooltip { position: absolute; z-index: 4; display: grid; gap: .28rem; min-width: 210px; padding: .55rem .65rem; border: 1px solid #54dbee; border-radius: 7px; background: rgba(7, 16, 23, .97); box-shadow: 0 8px 22px rgba(0, 0, 0, .48); color: #b8c9d5; font: 500 .55rem 'DM Mono', monospace; pointer-events: none; }
-.manual-tp-equity-tooltip > strong { color: #6ce5f4; font-size: .68rem; }
-.manual-tp-equity-tooltip span { display: flex; justify-content: space-between; gap: .7rem; }
-.manual-tp-equity-tooltip b { color: #f0f5f8; font-weight: 800; text-align: right; }
-.manual-tp-equity-tooltip b.is-positive { color: #26e0a2; }
-.manual-tp-equity-tooltip b.is-negative { color: #ff596b; }
-.manual-balance-equity-section { margin-top: .8rem; padding-top: .7rem; border-top: 1px solid #263744; }
-.manual-balance-equity-section > header { display: flex; align-items: center; justify-content: space-between; gap: .7rem; margin-bottom: .25rem; }
-.manual-balance-equity-section > header div { display: grid; gap: .18rem; }
-.manual-balance-equity-section > header span { color: #67d9ec; font: 600 .5rem 'DM Mono', monospace; letter-spacing: .1em; }
-.manual-balance-equity-section > header strong { color: #e8edf5; font: 800 .72rem 'DM Mono', monospace; }
-.manual-balance-equity-section > header small { color: #b9a45c; font: 600 .53rem 'DM Mono', monospace; text-align: right; }
+.manual-balance-panel { min-width: 0; margin: .65rem 0 .9rem; padding: .65rem .8rem; border: 1px solid #315365; border-radius: 9px; background: linear-gradient(115deg, #0d161e, #10161c 58%, #17180f); }
+.manual-balance-panel > header { display: flex; align-items: center; justify-content: space-between; gap: .7rem; margin-bottom: .3rem; }
+.manual-balance-panel > header div { display: grid; gap: .18rem; }
+.manual-balance-panel > header span { color: #67d9ec; font: 600 .5rem 'DM Mono', monospace; letter-spacing: .1em; }
+.manual-balance-panel > header strong { color: #e8edf5; font: 800 .72rem 'DM Mono', monospace; }
+.manual-balance-panel > header small { color: #b9a45c; font: 600 .53rem 'DM Mono', monospace; text-align: right; }
 .manual-balance-equity-chart-wrap { position: relative; min-width: 0; }
 .manual-balance-equity-chart { display: block; width: 100%; height: 215px; overflow: visible; }
 .manual-balance-equity-gridline { stroke: #273642; stroke-width: 1; }
@@ -507,14 +482,7 @@
 .manual-balance-equity-legend-line.is-negative { background: #ff596b; }
 .manual-balance-equity-legend-initial { background: #f5c451; }
 .manual-balance-equity-legend small { margin-left: auto; color: #738699; }
-.manual-tp-equity-legend { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem 1rem; padding: .15rem .25rem 0; color: #9aafbe; font: 500 .52rem 'DM Mono', monospace; }
-.manual-tp-equity-legend span { display: inline-flex; align-items: center; gap: .3rem; }
-.manual-tp-equity-legend i { display: inline-block; width: 12px; height: 3px; border-radius: 3px; }
-.manual-tp-equity-legend-line { background: #38d9ed; }
-.manual-tp-equity-legend-optimal { background: #f5c451; }
-.manual-tp-equity-legend-selected { background: #f3f7fb; }
-.manual-tp-equity-legend small { margin-left: auto; color: #738699; }
-.manual-tp-equity-message { margin: .8rem .2rem; color: #a8bac8; font: 600 .58rem 'DM Mono', monospace; }
+.manual-balance-message { margin: .8rem .2rem; color: #a8bac8; font: 600 .58rem 'DM Mono', monospace; }
 .manual-tracker-control-card > header { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin: 0 0 .45rem; color: #c4b5fd; font: 800 .6rem 'DM Mono', monospace; letter-spacing: .08em; }
 .manual-tracker-control-card > header small { color: #8090a4; font: 500 .52rem 'DM Mono', monospace; }
 .manual-tracker-control-grid { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: .4rem; }
@@ -645,4 +613,4 @@
 .manual-scanner-chip-active b { color: #d3bbff; }
 @media (max-width: 1050px) { .manual-tracker-control-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }.manual-tracker-summary-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 650px) { .manual-mode-indicator { flex-basis: 20px; width: 20px; height: 20px; }.manual-scanner-chips { flex: 1 1 100%; max-width: 100%; order: 5; }.manual-scanner-chip { min-height: 28px; }.pwa-mobile-header:has(.manual-scanner-chips) { height: auto; min-height: 58px; flex-wrap: wrap; justify-content: flex-start; }.pwa-mobile-header .manual-scanner-chips { flex: 1 1 100%; max-width: 100%; }.manual-tracker-control-card { padding: .45rem; }.manual-tracker-control-card > header { align-items: flex-start; flex-direction: column; }.manual-tracker-control-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .3rem; }.manual-tracker-summary-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .3rem; }.manual-tracker-summary-row .manual-control-result,.manual-tracker-summary-row .manual-control-forward-sum,.manual-tracker-summary-row .manual-control-forward-max,.manual-tracker-summary-row .manual-control-back-max { grid-column: span 2; }.manual-control-tile { padding: .3rem; }.manual-control-result { grid-column: span 3; }.manual-control-tile > small { font-size: .43rem; }.manual-control-tile > em { font-size: .45rem; }.manual-tracker-table-heading { align-items: flex-start; flex-direction: column; } }
-@media (max-width: 650px) { .manual-tp-equity-panel { padding: .5rem; }.manual-tp-equity-panel > header, .manual-balance-equity-section > header { align-items: flex-start; flex-direction: column; }.manual-tp-equity-panel > header small, .manual-balance-equity-section > header small { text-align: left; }.manual-tp-equity-chart { height: 195px; }.manual-balance-equity-chart { height: 185px; }.manual-tp-equity-legend small, .manual-balance-equity-legend small { flex-basis: 100%; margin-left: 0; } }
+@media (max-width: 650px) { .manual-balance-panel { padding: .5rem; }.manual-balance-panel > header { align-items: flex-start; flex-direction: column; }.manual-balance-panel > header small { text-align: left; }.manual-balance-equity-chart { height: 185px; }.manual-balance-equity-legend small { flex-basis: 100%; margin-left: 0; } }
