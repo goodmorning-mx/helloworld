@@ -496,7 +496,7 @@ function runTrackerVisualSimulation(
         const fees = tradingCosts('binance', openOperation.notional).total;
         const limited = lossLimitRoePercent != null && Math.abs(lossLimitRoePercent) > 0 && openOperation.minRoe.roePercent <= -Math.abs(lossLimitRoePercent);
         const pnl = limited
-          ? -(Math.abs(lossLimitRoePercent) / 100 / Math.max(1, leverage)) * openOperation.notional
+          ? -(Math.abs(lossLimitRoePercent) / 100 / Math.max(1, leverage)) * openOperation.notional - fees
           : grossPnl - fees;
         balance = Math.max(0, balance + pnl);
         const closedOperation = { ...openOperation, end: { time: Number(bar.time), price: exitPrice }, closed: true, closeReason: reason, status: reason === 'TP' ? 'CLOSED - WIN' as const : 'CLOSED - FAILED' as const, rawStatus: reason === 'TP' ? 'CLOSED - WIN' as const : 'CLOSED - FAILED' as const, limited, limitedStopRoePercent: limited ? Math.abs(lossLimitRoePercent) : undefined, pnl, fees, balanceAfter: balance, resultRoePercent: limited ? -Math.abs(lossLimitRoePercent) : closeRoe * Math.max(1, leverage) * 100, bodyAveragePercentAtClose: bodyAveragePercent(index), finalTargetPercent: Math.abs(closeRoe * 100), finalTargetRoePercent: Math.abs(closeRoe * Math.max(1, leverage) * 100) };
@@ -2582,7 +2582,7 @@ function Workspace() {
                   stop: manualTrackerStopPercent,
                   leverage,
                 });
-                const cacheKey = `manual-tp-forward-v4:${candidate.symbol}`;
+                const cacheKey = `manual-tp-forward-v5:${candidate.symbol}`;
                 let combined: ManualScannerCombinedResult;
                 try {
                   const cached = await readCachedAnalysis<{ signature: string; result: ManualScannerCombinedResult }>(cacheKey, 48 * 60 * 60 * 1000);
@@ -5145,7 +5145,7 @@ function Workspace() {
       setManualTpEquityCurve({ symbol, key: '', points: [], loading: false, error: 'No hay suficientes velas en el tramo Back.' });
       return;
     }
-    const curveKey = `manual-tp-equity-v2:${symbol}:${manualCombinedCacheSignature(manualTrackerBackBars, {
+    const curveKey = `manual-tp-equity-v3:${symbol}:${manualCombinedCacheSignature(manualTrackerBackBars, {
       startIndex: 0,
       cutIndex: manualTrackerBackBars.length - 1,
       forwardStartIndex: manualTrackerBackBars.length,
@@ -5154,7 +5154,7 @@ function Workspace() {
       stop: manualTrackerStopPercent,
       leverage: manualTrackerLeverage,
     })}`;
-    const curveSignature = curveKey.slice(`manual-tp-equity-v2:${symbol}:`.length);
+    const curveSignature = curveKey.slice(`manual-tp-equity-v3:${symbol}:`.length);
     const liveStudy = manualForwardCutStudy?.symbol === symbol
       && manualForwardCutStudy.startTime === committedManualForwardStartTime
       && manualForwardCutStudy.cutTime === committedManualForwardCutTime
