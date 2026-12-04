@@ -473,6 +473,40 @@
 .manual-tp-equity-tooltip b { color: #f0f5f8; font-weight: 800; text-align: right; }
 .manual-tp-equity-tooltip b.is-positive { color: #26e0a2; }
 .manual-tp-equity-tooltip b.is-negative { color: #ff596b; }
+.manual-balance-equity-section { margin-top: .8rem; padding-top: .7rem; border-top: 1px solid #263744; }
+.manual-balance-equity-section > header { display: flex; align-items: center; justify-content: space-between; gap: .7rem; margin-bottom: .25rem; }
+.manual-balance-equity-section > header div { display: grid; gap: .18rem; }
+.manual-balance-equity-section > header span { color: #67d9ec; font: 600 .5rem 'DM Mono', monospace; letter-spacing: .1em; }
+.manual-balance-equity-section > header strong { color: #e8edf5; font: 800 .72rem 'DM Mono', monospace; }
+.manual-balance-equity-section > header small { color: #b9a45c; font: 600 .53rem 'DM Mono', monospace; text-align: right; }
+.manual-balance-equity-chart-wrap { position: relative; min-width: 0; }
+.manual-balance-equity-chart { display: block; width: 100%; height: 215px; overflow: visible; }
+.manual-balance-equity-gridline { stroke: #273642; stroke-width: 1; }
+.manual-balance-equity-axis-label { fill: #8ea3b4; font: 10px 'DM Mono', monospace; }
+.manual-balance-equity-axis-title { fill: #9aafbe; font: 700 9px 'DM Mono', monospace; letter-spacing: .08em; }
+.manual-balance-equity-initial-guide { stroke: #e4b94b; stroke-width: 1; stroke-dasharray: 4 4; opacity: .62; }
+.manual-balance-equity-line { fill: none; stroke-width: 2.2; stroke-linejoin: round; stroke-linecap: round; }
+.manual-balance-equity-line.is-positive { stroke: #26e0a2; }
+.manual-balance-equity-line.is-negative { stroke: #ff596b; }
+.manual-balance-equity-point { stroke: #0c161e; stroke-width: 1; }
+.manual-balance-equity-point.is-win { fill: #26e0a2; }
+.manual-balance-equity-point.is-loss { fill: #ff596b; }
+.manual-balance-equity-point.is-initial { fill: #f5c451; stroke: #fff1b8; stroke-width: 1.5; }
+.manual-balance-equity-hover-guide { stroke: #e9f6fa; stroke-width: 1; stroke-dasharray: 3 3; opacity: .75; pointer-events: none; }
+.manual-balance-equity-hover-point { fill: #38d9ed; stroke: #fff; stroke-width: 2.5; filter: drop-shadow(0 0 4px #38d9ed); pointer-events: none; }
+.manual-balance-equity-tooltip { position: absolute; z-index: 4; display: grid; gap: .28rem; min-width: 210px; padding: .55rem .65rem; border: 1px solid #54dbee; border-radius: 7px; background: rgba(7, 16, 23, .97); box-shadow: 0 8px 22px rgba(0, 0, 0, .48); color: #b8c9d5; font: 500 .55rem 'DM Mono', monospace; pointer-events: none; }
+.manual-balance-equity-tooltip > strong { color: #6ce5f4; font-size: .68rem; }
+.manual-balance-equity-tooltip span { display: flex; justify-content: space-between; gap: .7rem; }
+.manual-balance-equity-tooltip b { color: #f0f5f8; font-weight: 800; text-align: right; }
+.manual-balance-equity-tooltip b.is-positive { color: #26e0a2; }
+.manual-balance-equity-tooltip b.is-negative { color: #ff596b; }
+.manual-balance-equity-legend { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem 1rem; padding: .15rem .25rem 0; color: #9aafbe; font: 500 .52rem 'DM Mono', monospace; }
+.manual-balance-equity-legend span { display: inline-flex; align-items: center; gap: .3rem; }
+.manual-balance-equity-legend i { display: inline-block; width: 12px; height: 3px; border-radius: 3px; }
+.manual-balance-equity-legend-line.is-positive { background: #26e0a2; }
+.manual-balance-equity-legend-line.is-negative { background: #ff596b; }
+.manual-balance-equity-legend-initial { background: #f5c451; }
+.manual-balance-equity-legend small { margin-left: auto; color: #738699; }
 .manual-tp-equity-legend { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem 1rem; padding: .15rem .25rem 0; color: #9aafbe; font: 500 .52rem 'DM Mono', monospace; }
 .manual-tp-equity-legend span { display: inline-flex; align-items: center; gap: .3rem; }
 .manual-tp-equity-legend i { display: inline-block; width: 12px; height: 3px; border-radius: 3px; }
@@ -603,4 +637,4 @@
 .manual-scanner-chip-active b { color: #d3bbff; }
 @media (max-width: 1050px) { .manual-tracker-control-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }.manual-tracker-summary-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 650px) { .manual-mode-indicator { flex-basis: 20px; width: 20px; height: 20px; }.manual-scanner-chips { flex: 1 1 100%; max-width: 100%; order: 5; }.manual-scanner-chip { min-height: 28px; }.pwa-mobile-header:has(.manual-scanner-chips) { height: auto; min-height: 58px; flex-wrap: wrap; justify-content: flex-start; }.pwa-mobile-header .manual-scanner-chips { flex: 1 1 100%; max-width: 100%; }.manual-tracker-control-card { padding: .45rem; }.manual-tracker-control-card > header { align-items: flex-start; flex-direction: column; }.manual-tracker-control-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .3rem; }.manual-tracker-summary-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .3rem; }.manual-tracker-summary-row .manual-control-result,.manual-tracker-summary-row .manual-control-forward-sum { grid-column: span 2; }.manual-control-tile { padding: .3rem; }.manual-control-result { grid-column: span 3; }.manual-control-tile > small { font-size: .43rem; }.manual-control-tile > em { font-size: .45rem; }.manual-tracker-table-heading { align-items: flex-start; flex-direction: column; } }
-@media (max-width: 650px) { .manual-tp-equity-panel { padding: .5rem; }.manual-tp-equity-panel > header { align-items: flex-start; flex-direction: column; }.manual-tp-equity-panel > header small { text-align: left; }.manual-tp-equity-chart { height: 195px; }.manual-tp-equity-legend small { flex-basis: 100%; margin-left: 0; } }
+@media (max-width: 650px) { .manual-tp-equity-panel { padding: .5rem; }.manual-tp-equity-panel > header, .manual-balance-equity-section > header { align-items: flex-start; flex-direction: column; }.manual-tp-equity-panel > header small, .manual-balance-equity-section > header small { text-align: left; }.manual-tp-equity-chart { height: 195px; }.manual-balance-equity-chart { height: 185px; }.manual-tp-equity-legend small, .manual-balance-equity-legend small { flex-basis: 100%; margin-left: 0; } }
