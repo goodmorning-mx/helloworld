@@ -2587,7 +2587,7 @@ function Workspace() {
                 const cacheKey = `manual-tp-forward-v5:${candidate.symbol}`;
                 let combined: ManualScannerCombinedResult;
                 try {
-                  const cached = await readCachedAnalysis<{ signature: string; result: ManualScannerCombinedResult }>(cacheKey, 30 * 24 * 60 * 60 * 1000);
+                  const cached = await readCachedAnalysis<{ signature: string; result: ManualScannerCombinedResult }>(cacheKey, Number.MAX_SAFE_INTEGER);
                   if (cached?.signature === signature) {
                     combined = cached.result;
                   } else {
@@ -2678,8 +2678,8 @@ function Workspace() {
     const restoreManualScanCache = async () => {
       const cachedRows = await Promise.all(activeMarketSymbols.map(async candidate => {
         const [combined, compact] = await Promise.all([
-          readCachedAnalysis<{ signature: string; result: ManualScannerCombinedResult }>(`manual-tp-forward-v5:${candidate.symbol}`, 30 * 24 * 60 * 60 * 1000),
-          readCachedAnalysis<{ result: ManualScannerDisplayResult }>(`manual-scanner-result-v1:${candidate.symbol}`, 30 * 24 * 60 * 60 * 1000),
+          readCachedAnalysis<{ signature: string; result: ManualScannerCombinedResult }>(`manual-tp-forward-v5:${candidate.symbol}`, Number.MAX_SAFE_INTEGER),
+          readCachedAnalysis<{ result: ManualScannerDisplayResult }>(`manual-scanner-result-v1:${candidate.symbol}`, Number.MAX_SAFE_INTEGER),
         ]);
         return { symbol: candidate.symbol, combined: combined?.result, compact: compact?.result };
       }));
