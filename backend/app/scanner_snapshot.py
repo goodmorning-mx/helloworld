@@ -25,6 +25,7 @@ SCANNER_ANALYSIS_FIELDS = (
     "snapshot_final_result_usdt", "forward_final_result_usdt", "snapshot_operations",
     "snapshot_wins", "snapshot_losses", "forward_operations", "forward_wins",
     "forward_losses", "snapshot_hours", "evaluation_hours", "split_time", "parameters",
+    "candle_source", "candle_cache_hit", "candle_last_closed_time",
 )
 
 

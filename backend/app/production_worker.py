@@ -23,6 +23,7 @@ from app.binance_credentials import BinanceMonitorManager
 from app.binance_execution import BinanceExecutionStore
 from app.adaptive_tracker import WINDOW_BARS, calibrate_tracker_parameters
 from app.market_gateway import BinanceMarketGateway
+from app.candle_service import BinanceCandleService
 from app.paper_operations import PaperOperationStore
 from app.telegram_service import BackendEventBus
 from app.tracker_strategy import tracker_close_reason, tracker_levels, tracker_signal
@@ -973,7 +974,7 @@ def _restore_paper_operation(row: dict[str, Any]) -> dict[str, Any]:
 
 
 class ProductionWorkerManager:
-    def __init__(self, gateway: BinanceMarketGateway, paper_store: PaperOperationStore, events: BackendEventBus, binance_manager: BinanceMonitorManager, execution_store: BinanceExecutionStore, config_store: ProductionWorkerConfigStore | None = None, base_url: str = "https://fapi.binance.com", live_enabled: bool = False, parameter_publisher: Any = None) -> None:
+    def __init__(self, gateway: BinanceMarketGateway, paper_store: PaperOperationStore, events: BackendEventBus, binance_manager: BinanceMonitorManager, execution_store: BinanceExecutionStore, config_store: ProductionWorkerConfigStore | None = None, base_url: str = "https://fapi.binance.com", live_enabled: bool = False, parameter_publisher: Any = None, candle_service: BinanceCandleService | None = None) -> None:
         self.gateway = gateway
         self.paper_store = paper_store
         self.events = events
@@ -983,6 +984,7 @@ class ProductionWorkerManager:
         self.base_url = base_url
         self.live_enabled = bool(live_enabled)
         self.parameter_publisher = parameter_publisher
+        self.candle_service = candle_service
         self.owner_id = uuid4().hex
         self.workers: dict[tuple[str, str], SymbolWorker] = {}
         self._user_locks: dict[str, asyncio.Lock] = {}
@@ -1099,7 +1101,9 @@ class ProductionWorkerManager:
             or worker.adaptive_parameters
         )
         try:
-            if len(self.gateway.snapshot(worker.symbol, worker.interval)) < WINDOW_BARS:
+            if self.candle_service is not None:
+                await self.candle_service.prime(worker.symbol, worker.interval, WINDOW_BARS)
+            elif len(self.gateway.snapshot(worker.symbol, worker.interval)) < WINDOW_BARS:
                 await self.gateway.prime(worker.symbol, worker.interval, self.base_url)
         except asyncio.CancelledError:
             raise

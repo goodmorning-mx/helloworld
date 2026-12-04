@@ -13,6 +13,22 @@ def test_binance_gateway_uses_one_trade_stream_and_all_candle_intervals() -> Non
         assert f"btcusdt@kline_{interval}" in url
 
 
+def test_gateway_bounds_candle_series_and_evicts_inactive_symbols(monkeypatch) -> None:
+    now = [100.0]
+    monkeypatch.setattr("app.market_gateway.time.monotonic", lambda: now[0])
+    gateway = BinanceMarketGateway(max_cached_symbols=2, max_bars_per_interval=2, retention_seconds=60)
+    bar = lambda timestamp: {"time": timestamp, "open": 1, "high": 1, "low": 1, "close": 1, "closed": True}
+    gateway.put_bars("BTCUSDT", "1m", [bar(60), bar(120), bar(180)])
+    gateway.put_bars("ETHUSDT", "1m", [bar(60)])
+    gateway.put_bars("SOLUSDT", "1m", [bar(60)])
+
+    assert gateway.snapshot("BTCUSDT", "1m") == []
+    assert [item["time"] for item in gateway.snapshot("SOLUSDT", "1m")] == [60]
+
+    now[0] += 61
+    assert gateway.snapshot("ETHUSDT", "1m") == []
+
+
 def test_slow_async_market_listener_does_not_block_websocket_fanout() -> None:
     class Client:
         def __init__(self):

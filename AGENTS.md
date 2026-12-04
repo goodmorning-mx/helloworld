@@ -96,22 +96,15 @@ Measured benchmark with 1,500 bars and 200 TP candidates:
 
 ### Scanner cache and resilience
 
-The incremental scanner cache was introduced in PR #18 and refined with a closed-candle polling guard; see `docs/architecture.md`:
+`BinanceCandleService` in `backend/app/candle_service.py` is the only historical REST hydrator for current Binance market data. It merges candle history into `BinanceMarketGateway`, the same bounded per-process store used by chart WebSockets and production workers. The REST candle API, active-universe variation, scanner analysis, walk-forward analysis, worker startup, and silent-stream candle repair all read/append that shared series. The gateway retains up to 1,500 bars per interval for 100 inactive symbols with a 48-hour inactivity eviction; active symbols remain resident. Candle loads are singleflight per symbol/interval and fetch only missing bars when the requested range is already present. Public 24-hour ticker/exchange metadata remains separate because it is not candle history.
 
-- The frontend requests the active scanner universe, then analyzes symbols one at a time and updates each card as its result arrives. This keeps the CPU-heavy Tracker calculations from competing with one another and preserves progressive feedback.
-- Each scanner symbol uses 16 hours of closed 1m data: optimize TP and derive the limited-loss threshold on the earlier 8-hour snapshot, then evaluate the following 8 hours with those controls frozen. The row exposes separate `snapshot` and `forward` metrics; legacy top-level PNL/operation fields mean forward. Telegram `/scan` and the web scanner consume those same rows. When a worker is active, its effective TP stays fixed while both windows are evaluated.
-- The active-universe endpoint requests only `horizon + 1` candles per symbol and loads symbols with bounded concurrency.
-- The backend keeps a bounded process-local cache of active-universe snapshots, closed 1m candles (up to 960 per symbol), and analyses keyed by symbol, strategy configuration, and latest closed candle.
-- Scanner candles and analysis entries expire after 16 hours without a successful candle refresh; each scanner result uses two adjacent sets of 480 closed 1m candles. The production worker retains its separate 480-candle Tracker window. Browser live-market OHLC keeps its separate rolling two-day window and refreshes stale preloads; the Lab's 30-day history remains in a separate 31-day cache.
-- Candle history is loaded on a cold symbol; later refreshes request only from the last cached candle. The backend skips Binance requests while the latest expected closed candle is already cached and retries symbols whose refresh failed.
-- Identical candle refreshes and analysis calculations share in-flight tasks.
-- Network failures preserve metrics and report `STALE`; symbols with no prior result report a recoverable error. The next scanner cycle retries stale symbols.
-- Tests cover universe caching, candle merging/eviction, closed-candle filtering, cache hits, incremental fetches, stale preservation, retries, and deduplication.
-- DEV deployment and post-merge CI for PR #18 were verified. Preserve the same PR, CI, and DEV verification workflow for scanner follow-ups.
+The prior scanner benchmark remains useful context: with 1,500 bars and 200 TP candidates, analysis improved from about `1,474.95 ms` to `396.85 ms` (73.09%), with identical operations; on 1,500 synthetic bars, a cached unchanged analysis lookup measured about `0.005 ms` (excluding HTTP/network time). These numbers describe analysis reuse, not candle-service network latency.
 
-Measured local benchmark on 1,500 synthetic bars: a full Tracker TP analysis took about `1,305 ms`; reading the cached analysis for an unchanged candle took about `0.005 ms`. The cache lookup timing excludes HTTP/network overhead. The existing PR #16 benchmark separately records signal-reuse improvements.
+`ScannerCache` in `backend/app/scanner_cache.py` stores derived analysis only, keyed by symbol, strategy configuration, and latest closed candle. It does not own candle data. The authenticated web snapshot and Telegram `/scan` consume the same latest PostgreSQL scanner rows; workers start from and publish active controls into that snapshot. The frontend Manual Tracker is a separate research calculation: its Scan TP Back/Forward artifact caches exact candles, operations, and metrics together in IndexedDB and hydrates the chart from that artifact. Do not silently merge Manual Tracker research metrics into production scanner/Telegram worker controls.
 
-Caches are process-local and rebuild after restart; replicas do not share state. The Tracker analysis still recalculates across its bar window when a new closed candle or strategy configuration arrives.
+The server candle hub and calculation cache are process-local and rebuild after restart; the latest scanner summary is persisted. Multi-replica deployments do not have a shared candle bus/store yet. Require symbol affinity or implement durable/shared candle fanout before relying on cross-replica continuity. Browser IndexedDB is a fast hydration cache, not the authoritative feed. Keep `docs/architecture.md` aligned when changing these ownership boundaries.
+
+Verification: `cd backend && python -m pytest`; `cd frontend && npm run test:manual-scan && npm run typecheck && npm run build`; `git diff --check`. Preserve the established DEV CI and deployment check for backend or scanner changes.
 
 ### Telegram integration
 

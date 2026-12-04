@@ -7,9 +7,6 @@ import time
 from collections import OrderedDict
 from typing import Any, Awaitable, Callable
 
-
-BarsLoader = Callable[[list[dict[str, Any]]], Awaitable[list[dict[str, Any]]]]
-
 SCANNER_WINDOW_SECONDS = 8 * 60 * 60
 SCANNER_MAX_BARS = SCANNER_WINDOW_SECONDS // 60
 SCANNER_SNAPSHOT_HOURS = 8
@@ -19,29 +16,16 @@ SCANNER_ANALYSIS_MAX_BARS = SCANNER_ANALYSIS_WINDOW_SECONDS // 60
 
 
 class ScannerCache:
-    """Share candle refreshes and analysis work across scanner requests.
-
-    Scanner data is derived from public exchange data, so it can be rebuilt
-    after a process restart. A symbol and its analyses expire after the
-    retention window without a successful candle refresh. Keeping this cache
-    bounded avoids a database or separate cache service for disposable data.
-    """
+    """Cache scanner calculations only; candle history belongs to CandleService."""
 
     def __init__(
         self,
         *,
         max_symbols: int = 100,
-        max_bars: int = SCANNER_MAX_BARS,
-        refresh_seconds: float = 5.0,
         retention_seconds: float = SCANNER_WINDOW_SECONDS,
     ) -> None:
         self.max_symbols = max_symbols
-        self.max_bars = max_bars
-        self.refresh_seconds = refresh_seconds
         self.retention_seconds = retention_seconds
-        self._bars: OrderedDict[str, list[dict[str, Any]]] = OrderedDict()
-        self._bars_refreshed_at: dict[str, float] = {}
-        self._bar_tasks: dict[str, asyncio.Task[tuple[list[dict[str, Any]], str | None, bool]]] = {}
         self._analyses: OrderedDict[tuple[str, tuple[Any, ...]], tuple[int, dict[str, Any]]] = OrderedDict()
         self._analysis_saved_at: dict[tuple[str, tuple[Any, ...]], float] = {}
         self._analysis_tasks: dict[tuple[str, tuple[Any, ...], int], asyncio.Task[dict[str, Any]]] = {}
@@ -50,74 +34,6 @@ class ScannerCache:
         self._selected_analysis_tasks: dict[tuple[str, tuple[Any, ...], int], asyncio.Task[dict[str, Any]]] = {}
         self.max_selected_analyses = 30
         self._lock = asyncio.Lock()
-
-    async def refresh_bars(
-        self,
-        symbol: str,
-        loader: BarsLoader,
-        *,
-        refresh_if: Callable[[list[dict[str, Any]]], bool] | None = None,
-    ) -> tuple[list[dict[str, Any]], str | None, bool]:
-        key = symbol.strip().upper()
-        now = time.monotonic()
-        async with self._lock:
-            self._evict_expired_symbols(now)
-            self._evict_expired_analyses(now)
-            current = self._bars.get(key, [])
-            refreshed_at = self._bars_refreshed_at.get(key, 0.0)
-            should_refresh = refresh_if(list(current)) if refresh_if is not None else True
-            if current and now - refreshed_at < self.refresh_seconds and not should_refresh:
-                self._bars.move_to_end(key)
-                return list(current), None, False
-            if not should_refresh:
-                self._bars.move_to_end(key)
-                return list(current), None, False
-            task = self._bar_tasks.get(key)
-            if task is None:
-                task = asyncio.create_task(self._load_bars(key, list(current), loader))
-                self._bar_tasks[key] = task
-        try:
-            return await task
-        finally:
-            async with self._lock:
-                if self._bar_tasks.get(key) is task:
-                    self._bar_tasks.pop(key, None)
-
-    async def _load_bars(
-        self,
-        symbol: str,
-        current: list[dict[str, Any]],
-        loader: BarsLoader,
-    ) -> tuple[list[dict[str, Any]], str | None, bool]:
-        try:
-            incoming = await loader(list(current))
-            merged = {int(row["time"]): row for row in current if "time" in row}
-            merged.update({int(row["time"]): row for row in incoming if "time" in row})
-            bars = [merged[timestamp] for timestamp in sorted(merged)][-self.max_bars :]
-            async with self._lock:
-                self._bars[symbol] = bars
-                self._bars.move_to_end(symbol)
-                self._bars_refreshed_at[symbol] = time.monotonic()
-                self._evict_symbols()
-            return list(bars), None, bars != current
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            return list(current), str(exc), False
-
-    def _evict_symbols(self) -> None:
-        while len(self._bars) > self.max_symbols:
-            evicted, _ = self._bars.popitem(last=False)
-            self._evict_symbol_data(evicted)
-
-    def _evict_symbol_data(self, symbol: str) -> None:
-        self._bars_refreshed_at.pop(symbol, None)
-        for key in [key for key in self._analyses if key[0] == symbol]:
-            self._analyses.pop(key, None)
-            self._analysis_saved_at.pop(key, None)
-        for key in [key for key in self._selected_analyses if key[0] == symbol]:
-            self._selected_analyses.pop(key, None)
-            self._selected_analysis_saved_at.pop(key, None)
 
     def _evict_expired_analyses(self, now: float) -> None:
         expired = [
@@ -136,16 +52,6 @@ class ScannerCache:
         for key in expired_selected:
             self._selected_analyses.pop(key, None)
             self._selected_analysis_saved_at.pop(key, None)
-
-    def _evict_expired_symbols(self, now: float) -> None:
-        expired = [
-            symbol
-            for symbol, refreshed_at in self._bars_refreshed_at.items()
-            if now - refreshed_at >= self.retention_seconds
-        ]
-        for symbol in expired:
-            self._bars.pop(symbol, None)
-            self._evict_symbol_data(symbol)
 
     async def cached_analysis(
         self,

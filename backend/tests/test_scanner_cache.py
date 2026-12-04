@@ -48,164 +48,6 @@ def _fake_forward_details(_bars, config, *, split_time, target_percent, loss_lim
     }
 
 
-def test_refresh_bars_shares_in_flight_request_and_merges_incrementally() -> None:
-    async def scenario() -> None:
-        cache = ScannerCache(refresh_seconds=0)
-        calls = 0
-
-        async def loader(existing):
-            nonlocal calls
-            calls += 1
-            await asyncio.sleep(0.01)
-            if not existing:
-                return [{"time": 60, "close": 1.0}, {"time": 120, "close": 2.0}]
-            return [{"time": 120, "close": 2.1}, {"time": 180, "close": 3.0}]
-
-        first, second = await asyncio.gather(
-            cache.refresh_bars("BTCUSDT", loader),
-            cache.refresh_bars("btcusdt", loader),
-        )
-        assert calls == 1
-        assert first[0] == second[0]
-        assert [bar["time"] for bar in first[0]] == [60, 120]
-
-        refreshed, error, changed = await cache.refresh_bars("BTCUSDT", loader)
-        assert error is None
-        assert changed is True
-        assert refreshed == [
-            {"time": 60, "close": 1.0},
-            {"time": 120, "close": 2.1},
-            {"time": 180, "close": 3.0},
-        ]
-
-    asyncio.run(scenario())
-
-
-def test_refresh_bars_returns_cached_snapshot_after_upstream_failure() -> None:
-    async def scenario() -> None:
-        cache = ScannerCache(refresh_seconds=0)
-
-        async def initial(_existing):
-            return [{"time": 60, "close": 1.0}]
-
-        async def failing(_existing):
-            raise RuntimeError("upstream unavailable")
-
-        await cache.refresh_bars("ETHUSDT", initial)
-        bars, error, changed = await cache.refresh_bars("ETHUSDT", failing)
-        assert bars == [{"time": 60, "close": 1.0}]
-        assert error == "upstream unavailable"
-        assert changed is False
-
-    asyncio.run(scenario())
-
-
-def test_refresh_bars_skips_symbols_with_no_new_closed_bar() -> None:
-    async def scenario() -> None:
-        cache = ScannerCache(refresh_seconds=0)
-        calls = 0
-
-        async def loader(_existing):
-            nonlocal calls
-            calls += 1
-            return [{"time": 120 if not _existing else 180, "close": 2.0}]
-
-        first, error, _changed = await cache.refresh_bars("BTCUSDT", loader)
-        assert error is None
-        assert first[-1]["time"] == 120
-
-        unchanged, error, changed = await cache.refresh_bars(
-            "BTCUSDT", loader, refresh_if=lambda bars: not bars or bars[-1]["time"] < 120
-        )
-        assert error is None
-        assert changed is False
-        assert unchanged == first
-        assert calls == 1
-
-        refreshed, error, changed = await cache.refresh_bars(
-            "BTCUSDT", loader, refresh_if=lambda bars: not bars or bars[-1]["time"] < 180
-        )
-        assert error is None
-        assert changed is True
-        assert refreshed[-1]["time"] == 180
-        assert calls == 2
-
-    asyncio.run(scenario())
-
-
-def test_refresh_bars_backfills_when_requested_window_grows() -> None:
-    async def scenario() -> None:
-        cache = ScannerCache(refresh_seconds=60)
-        calls = 0
-
-        async def loader(existing):
-            nonlocal calls
-            calls += 1
-            if not existing:
-                return [{"time": 900, "close": 9.0}]
-            return [{"time": timestamp, "close": float(timestamp)} for timestamp in range(600, 961, 60)]
-
-        await cache.refresh_bars("BTCUSDT", loader)
-        bars, error, changed = await cache.refresh_bars(
-            "BTCUSDT", loader,
-            refresh_if=lambda current: not current or current[0]["time"] > 600,
-        )
-
-        assert calls == 2
-        assert error is None
-        assert changed is True
-        assert bars[0]["time"] == 600
-        assert bars[-1]["time"] == 960
-
-    asyncio.run(scenario())
-
-
-def test_bar_cache_evicts_least_recently_used_symbols() -> None:
-    async def scenario() -> None:
-        cache = ScannerCache(max_symbols=2, refresh_seconds=0)
-        requested = []
-
-        async def loader_for(symbol):
-            async def loader(existing):
-                requested.append((symbol, bool(existing)))
-                return [{"time": 60, "close": 1.0}]
-            return loader
-
-        for symbol in ("BTCUSDT", "ETHUSDT", "SOLUSDT"):
-            await cache.refresh_bars(symbol, await loader_for(symbol))
-        # BTC was the least recently used entry and has been evicted.
-        await cache.refresh_bars("BTCUSDT", await loader_for("BTCUSDT"))
-
-        assert requested[-1] == ("BTCUSDT", False)
-
-    asyncio.run(scenario())
-
-
-def test_bar_cache_expires_symbol_and_analyses_after_retention_window() -> None:
-    async def scenario() -> None:
-        cache = ScannerCache(refresh_seconds=0, retention_seconds=0.01)
-
-        async def loader(existing):
-            assert existing == []
-            return [{"time": 120, "close": 2.0}]
-
-        async def calculate():
-            return {"tp_optimal_percent": 1.2}
-
-        await cache.refresh_bars("BTCUSDT", loader)
-        await cache.remember_analysis("BTCUSDT", (5, 0.2), 120, await calculate())
-        await asyncio.sleep(0.02)
-
-        bars, error, changed = await cache.refresh_bars("BTCUSDT", loader)
-
-        assert error is None
-        assert changed is True
-        assert bars == [{"time": 120, "close": 2.0}]
-        assert await cache.latest_analysis("BTCUSDT", (5, 0.2)) is None
-
-    asyncio.run(scenario())
-
-
 def test_analysis_cache_uses_closed_bar_timestamp_and_deduplicates_work() -> None:
     async def scenario() -> None:
         cache = ScannerCache()
@@ -262,55 +104,25 @@ def test_selected_tracker_analyses_share_work_and_keep_a_bounded_detail_cache() 
 
 
 def test_scanner_endpoint_fetches_only_new_closed_candles(monkeypatch) -> None:
-    class Response:
-        def __init__(self, rows):
-            self.rows = rows
-
-        def raise_for_status(self):
-            return None
-
-        def json(self):
-            return self.rows
-
-    class Client:
-        calls = []
-        second_rows = []
-
-        def __init__(self, timeout):
-            assert timeout == 15
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_args):
-            return None
-
-        async def get(self, url, params):
-            self.calls.append(dict(params))
-            if len(self.calls) == 3:
-                raise RuntimeError("temporary network failure")
-            now_ms = int(now_seconds[0] * 1000)
-            if len(self.calls) == 1:
-                latest = (now_ms // 60_000 - 2) * 60_000
-                rows = [
-                    [latest - (119 - index) * 60_000, "100", "102", "99", str(100 + index / 10), "0", latest - (119 - index) * 60_000 + 59_999]
-                    for index in range(120)
-                ]
-                # Include the currently forming candle; the scanner must ignore it.
-                rows.append([latest + 120_000, "102", "103", "101", "102", "0", latest + 179_999])
-                return Response(rows)
-            base = self.calls[-1]["startTime"]
-            self.second_rows = [
-                [base + 60_000, "101", "103", "100", "102", "0", base + 119_999],
-                [base + 120_000, "102", "104", "101", "103", "0", base + 179_999],
-            ]
-            return Response(self.second_rows)
-
     now_seconds = [int(time.time() // 60 * 60) + 5]
-    expected_window_start = ((now_seconds[0] - 2 * 60 * 60) // 60 * 60) * 1000
+    service_calls = []
+
+    class CandleService:
+        def __init__(self): self.rows = []
+        async def recent(self, symbol, interval, limit, *, closed_only=False):
+            service_calls.append((symbol, interval, limit, closed_only))
+            latest = now_seconds[0] // 60 * 60 - 60
+            if not self.rows:
+                self.rows = [{"time": latest - (limit - index - 1) * 60, "open": 100, "high": 102, "low": 99, "close": 100 + index / 10, "closed": True} for index in range(limit)]
+            elif len(service_calls) == 3:
+                return type("History", (), {"bars": self.rows, "stale": True, "error": "temporary network failure", "cache_hit": False})()
+            elif self.rows[-1]["time"] < latest:
+                self.rows.append({"time": latest, "open": 102, "high": 103, "low": 101, "close": 103, "closed": True})
+            return type("History", (), {"bars": self.rows[-limit:], "stale": False, "error": None, "cache_hit": len(service_calls) == 2})()
+
+    monkeypatch.setattr(main, "binance_candle_service", CandleService())
     monkeypatch.setattr(main.time, "time", lambda: now_seconds[0])
-    monkeypatch.setattr(main, "_scanner_cache", ScannerCache(max_bars=SCANNER_ANALYSIS_MAX_BARS, refresh_seconds=0))
-    monkeypatch.setattr(main.httpx, "AsyncClient", Client)
+    monkeypatch.setattr(main, "_scanner_cache", ScannerCache())
     monkeypatch.setattr(main, "analyze_walk_forward", _fake_walk_forward)
     monkeypatch.setattr(main, "analyze_tracker_forward_operations", _fake_forward_details)
     main._scanner_analysis_states.clear()
@@ -324,17 +136,16 @@ def test_scanner_endpoint_fetches_only_new_closed_candles(monkeypatch) -> None:
         return first, second, third, fourth
 
     first, second, third, fourth = asyncio.run(scenario())
-    assert len(Client.calls) == 4
-    assert Client.calls[0]["limit"] == 120
-    assert Client.calls[0]["startTime"] == expected_window_start
-    assert Client.calls[1]["startTime"] == int(first["symbols"][0]["last_bar_time"]) * 1000 - 60_000
+    assert len(service_calls) == 4
+    assert all(call == ("BTCUSDT", "1m", 120, True) for call in service_calls)
     assert first["symbols"][0]["status"] == "VALID"
     assert second["symbols"][0]["status"] == "VALID"
-    assert second["symbols"][0]["bars"] == first["symbols"][0]["bars"] + 1
+    assert second["symbols"][0]["bars"] == first["symbols"][0]["bars"]
     assert third["symbols"][0]["status"] == "STALE"
     assert third["symbols"][0]["error"] == "temporary network failure"
     assert third["symbols"][0]["tp_optimal_percent"] == second["symbols"][0]["tp_optimal_percent"]
     assert fourth["symbols"][0]["status"] == "VALID"
+    assert fourth["symbols"][0]["last_bar_time"] == first["symbols"][0]["last_bar_time"] + 60
     assert "error" not in fourth["symbols"][0]
 
     detail = asyncio.run(main.binance_scanner_analysis(
@@ -364,47 +175,23 @@ def test_scanner_endpoint_fetches_only_new_closed_candles(monkeypatch) -> None:
 
 
 def test_scanner_cold_loads_snapshot_and_forward_window_in_one_page(monkeypatch) -> None:
-    class Response:
-        def __init__(self, rows):
-            self.rows = rows
-
-        def raise_for_status(self):
-            return None
-
-        def json(self):
-            return self.rows
-
     now_seconds = int(time.time() // 60 * 60) + 5
     window_start = (now_seconds - SCANNER_ANALYSIS_WINDOW_SECONDS) // 60 * 60
+    calls = []
 
-    class Client:
-        calls = []
-
-        def __init__(self, timeout):
-            assert timeout == 15
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_args):
-            return None
-
-        async def get(self, _url, params):
-            self.calls.append(dict(params))
-            start = int(params["startTime"] / 1000)
-            count = int(params["limit"])
-            rows = [[(start + index * 60) * 1000, "100", "101", "99", "100", "0", (start + index * 60) * 1000 + 59_999] for index in range(count)]
-            return Response(rows)
+    class CandleService:
+        async def recent(self, _symbol, _interval, limit, *, closed_only=False):
+            calls.append((limit, closed_only))
+            bars = [{"time": window_start + index * 60, "open": 100, "high": 101, "low": 99, "close": 100, "closed": True} for index in range(limit)]
+            return type("History", (), {"bars": bars, "stale": False, "error": None, "cache_hit": False})()
 
     monkeypatch.setattr(main.time, "time", lambda: now_seconds)
-    monkeypatch.setattr(main, "_scanner_cache", ScannerCache(max_bars=SCANNER_ANALYSIS_MAX_BARS, refresh_seconds=0))
-    monkeypatch.setattr(main.httpx, "AsyncClient", Client)
+    monkeypatch.setattr(main, "_scanner_cache", ScannerCache())
+    monkeypatch.setattr(main, "binance_candle_service", CandleService())
     monkeypatch.setattr(main, "analyze_walk_forward", _fake_walk_forward)
 
     payload = asyncio.run(main.binance_scanner_analysis(symbols="BTCUSDT", limit=480, movement_averages="", identity=None))
-    assert len(Client.calls) == 1
-    assert Client.calls[0]["startTime"] == window_start * 1000
-    assert Client.calls[0]["limit"] == SCANNER_ANALYSIS_MAX_BARS
+    assert calls == [(SCANNER_ANALYSIS_MAX_BARS, True)]
     assert payload["symbols"][0]["bars"] == SCANNER_ANALYSIS_MAX_BARS
     assert payload["symbols"][0]["snapshot_final_result_usdt"] == 3.5
     assert payload["symbols"][0]["forward_final_result_usdt"] == 1.25
@@ -415,39 +202,16 @@ def test_scanner_window_is_selectable_and_cache_backfills_when_hours_increase(mo
     now_seconds = int(time.time() // 60 * 60) + 5
     calls = []
 
-    class Response:
-        def __init__(self, rows):
-            self.rows = rows
-
-        def raise_for_status(self):
-            return None
-
-        def json(self):
-            return self.rows
-
-    class Client:
-        def __init__(self, timeout):
-            assert timeout == 15
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_args):
-            return None
-
-        async def get(self, _url, params):
-            calls.append(dict(params))
-            start_ms = int(params["startTime"])
-            count = int(params["limit"])
-            rows = [
-                [start_ms + index * 60_000, "100", "101", "99", "100", "0", start_ms + index * 60_000 + 59_999]
-                for index in range(count)
-            ]
-            return Response(rows)
+    class CandleService:
+        async def recent(self, _symbol, _interval, limit, *, closed_only=False):
+            calls.append(limit)
+            start = (now_seconds - limit * 60) // 60 * 60
+            bars = [{"time": start + index * 60, "open": 100, "high": 101, "low": 99, "close": 100, "closed": True} for index in range(limit)]
+            return type("History", (), {"bars": bars, "stale": False, "error": None, "cache_hit": False})()
 
     monkeypatch.setattr(main.time, "time", lambda: now_seconds)
-    monkeypatch.setattr(main, "_scanner_cache", ScannerCache(max_bars=SCANNER_ANALYSIS_MAX_BARS, refresh_seconds=60))
-    monkeypatch.setattr(main.httpx, "AsyncClient", Client)
+    monkeypatch.setattr(main, "_scanner_cache", ScannerCache())
+    monkeypatch.setattr(main, "binance_candle_service", CandleService())
     monkeypatch.setattr(main, "analyze_walk_forward", _fake_walk_forward)
 
     async def scenario():
@@ -456,10 +220,7 @@ def test_scanner_window_is_selectable_and_cache_backfills_when_hours_increase(mo
         return short, wide
 
     short, wide = asyncio.run(scenario())
-    assert len(calls) == 2
-    assert calls[0]["limit"] == 120
-    assert calls[1]["limit"] == 240
-    assert calls[1]["startTime"] == ((now_seconds - 4 * 60 * 60) // 60 * 60) * 1000
+    assert calls == [120, 240]
     assert short["snapshot_hours"] == short["evaluation_hours"] == 1
     assert short["window_seconds"] == 2 * 60 * 60
     assert wide["snapshot_hours"] == wide["evaluation_hours"] == 2

@@ -8,7 +8,6 @@ import json
 import time
 from datetime import datetime, timezone
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from uuid import uuid4
 from urllib.parse import urlencode
@@ -39,6 +38,7 @@ from app.ctrader_credentials import CTraderCredentialStore
 from app.ctrader_runtime import CTraderManager
 from app.paper_operations import PaperOperationStore
 from app.market_gateway import BinanceMarketGateway, SUPPORTED_INTERVALS
+from app.candle_service import BinanceCandleService, CandleHistoryUnavailable
 from app.binance_execution import BinanceExecutionStore, BinanceExecutionSupervisor
 from app.binance_tp_worker import BinanceTakeProfitWorker
 from app.backtest_engine import MAX_BACKTEST_DAYS, fetch_binance_history, run_storycard_backtest, _bar_context
@@ -66,6 +66,7 @@ ctrader_credentials = CTraderCredentialStore(engine, settings)
 ctrader_manager = CTraderManager(settings, ctrader_credentials)
 paper_operation_store = PaperOperationStore(engine)
 binance_market_gateway = BinanceMarketGateway()
+binance_candle_service = BinanceCandleService(binance_market_gateway, settings.binance_base_url)
 binance_execution_store = BinanceExecutionStore(engine)
 binance_execution_supervisor = BinanceExecutionSupervisor(settings, binance_credentials, binance_manager, binance_execution_store)
 binance_tp_worker = BinanceTakeProfitWorker(binance_manager, binance_execution_store, settings.binance_base_url)
@@ -155,6 +156,7 @@ production_workers = ProductionWorkerManager(
     live_enabled=(settings.binance_real_trading_enabled and settings.production_worker_live_enabled
                   and settings.production_worker_live_validated),
     parameter_publisher=_publish_shared_worker_parameters,
+    candle_service=binance_candle_service,
 )
 
 
@@ -190,7 +192,7 @@ _binance_exchange_info_lock = Lock()
 _active_symbols_cache: OrderedDict[tuple[object, ...], tuple[float, dict[str, object]]] = OrderedDict()
 _active_symbols_cache_lock = Lock()
 _scanner_analysis_states: dict[str, str] = {}
-_scanner_cache = ScannerCache(max_bars=SCANNER_ANALYSIS_MAX_BARS, retention_seconds=SCANNER_ANALYSIS_WINDOW_SECONDS)
+_scanner_cache = ScannerCache(retention_seconds=SCANNER_ANALYSIS_WINDOW_SECONDS)
 
 
 class FallbackProvider:
@@ -545,6 +547,7 @@ def initialize_auth_schema() -> None:
 
 @app.on_event("startup")
 async def start_backend_services() -> None:
+    await binance_candle_service.start()
     if settings.telegram_enabled and telegram_sink.configured:
         await telegram_sink.start()
     if settings.telegram_enabled and settings.telegram_commands_enabled:
@@ -574,6 +577,7 @@ async def stop_market_gateway() -> None:
         await asyncio.gather(*refresh_tasks, return_exceptions=True)
     await telegram_commands.stop()
     await telegram_sink.stop()
+    await binance_candle_service.close()
     await binance_market_gateway.close()
 
 
@@ -1214,7 +1218,7 @@ def set_binance_leverage(symbol: str, payload: BinanceLeverageInput, identity: A
 
 
 @app.get("/market/binance/active-symbols")
-def binance_active_symbols(
+async def binance_active_symbols(
     limit: int = 30,
     min_quote_volume: float = 50_000_000,
     min_trades: int = 100_000,
@@ -1242,12 +1246,10 @@ def binance_active_symbols(
             _active_symbols_cache.move_to_end(cache_key)
             return cached[1]
     try:
-        exchange_response = httpx.get("https://fapi.binance.com/fapi/v1/exchangeInfo", timeout=15)
-        ticker_response = httpx.get("https://fapi.binance.com/fapi/v1/ticker/24hr", timeout=15)
-        exchange_response.raise_for_status()
-        ticker_response.raise_for_status()
-        exchange_payload = exchange_response.json()
-        ticker_payload = ticker_response.json()
+        exchange_payload, ticker_payload = await asyncio.gather(
+            binance_candle_service.get_json(f"{settings.binance_base_url.rstrip('/')}/fapi/v1/exchangeInfo"),
+            binance_candle_service.get_json(f"{settings.binance_base_url.rstrip('/')}/fapi/v1/ticker/24hr"),
+        )
     except (httpx.HTTPError, ValueError) as exc:
         raise HTTPException(status_code=502, detail="No se pudo consultar el mercado público de Binance.") from exc
 
@@ -1296,51 +1298,32 @@ def binance_active_symbols(
     credentials = binance_credentials.get(user_id) if user_id else None
     if credentials:
         try:
-            max_leverages = BinanceAccountMonitor(credentials[0], credentials[1], settings.binance_base_url).max_leverages()
+            max_leverages = await asyncio.to_thread(BinanceAccountMonitor(credentials[0], credentials[1], settings.binance_base_url).max_leverages)
             leverage_source = "Binance leverageBracket"
         except Exception:
             leverage_source = "no disponible"
     for row in ranked:
         row["max_leverage"] = max_leverages.get(str(row["symbol"]).upper())
 
-    # The 24h ticker is only a universe filter. The scanner metric is the
-    # accumulated absolute close-to-close variation of the latest N candles.
-    def horizon_variation(symbol: str) -> tuple[float, float] | None:
-        try:
-            response = httpx.get(
-                f"https://fapi.binance.com/fapi/v1/klines?symbol={symbol}&interval={interval}&limit={min(1500, horizon + 1)}",
-                timeout=15,
-            )
-            response.raise_for_status()
-            payload = response.json()
-            if not isinstance(payload, list):
-                return None
-            candles = []
-            for candle in payload:
-                if not isinstance(candle, list) or len(candle) < 5:
-                    continue
-                try:
-                    candles.append((float(candle[1]), float(candle[2]), float(candle[3]), float(candle[4])))
-                except (TypeError, ValueError):
-                    continue
-            if len(candles) <= horizon:
-                return None
-            recent = candles[-(horizon + 1):]
-            variations = [abs(recent[index][3] - recent[index - 1][3]) / recent[index - 1][3] * 100 for index in range(1, len(recent)) if recent[index - 1][3] > 0]
-            if len(variations) < horizon:
-                return None
-            return sum(variations), sum(variations) / len(variations)
-        except (httpx.HTTPError, ValueError):
-            return None
-
     ranked_symbols = ranked[:limit]
-    # The latest horizon changes need only horizon + 1 closes. Fetch them with
-    # bounded concurrency instead of serially downloading 500 candles each.
-    with ThreadPoolExecutor(max_workers=min(5, len(ranked_symbols) or 1)) as executor:
-        variations = list(executor.map(
-            lambda row: horizon_variation(str(row["symbol"])),
-            ranked_symbols,
-        ))
+    # The 24h ticker filters liquidity; all candle variation comes through
+    # the same history service as scanner analysis, chart and worker.
+    semaphore = asyncio.Semaphore(5)
+    async def horizon_variation(row: dict[str, object]) -> tuple[float, float] | None:
+        async with semaphore:
+            try:
+                history = await binance_candle_service.recent(str(row["symbol"]), interval, horizon + 1)
+                closes = [float(bar["close"]) for bar in history.bars]
+                if len(closes) <= horizon:
+                    return None
+                variations = [abs(closes[index] - closes[index - 1]) / closes[index - 1] * 100 for index in range(1, len(closes)) if closes[index - 1] > 0]
+                if len(variations) < horizon:
+                    return None
+                return sum(variations), sum(variations) / len(variations)
+            except (CandleHistoryUnavailable, ValueError, TypeError):
+                return None
+
+    variations = await asyncio.gather(*(horizon_variation(row) for row in ranked_symbols))
     for row, variation in zip(ranked_symbols, variations):
         variation_sum_pct, variation_average_pct = variation if variation else (0.0, 0.0)
         row.update({
@@ -1380,39 +1363,26 @@ async def binance_candles(
     start_time: int | None = None,
     identity: AuthIdentity = Depends(identity_dependency(auth_service)),
 ) -> dict[str, object]:
-    """Serve historical candles and warm the same cache used by realtime."""
+    """Read candles from the same canonical history used by scanner and worker."""
     del identity
     requested = symbol.upper()
     limit = max(1, min(limit, 1500))
-    params: dict[str, int | str] = {"symbol": requested, "interval": interval, "limit": limit}
-    if start_time is not None:
-        params["startTime"] = max(0, start_time)
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            response = await client.get(
-                f"{settings.binance_base_url.rstrip('/')}/fapi/v1/klines",
-                params=params,
-            )
-            response.raise_for_status()
-            payload = response.json()
-    except (httpx.HTTPError, ValueError) as exc:
+        history = await binance_candle_service.recent(
+            requested, interval, limit,
+            start_time=max(0, start_time) if start_time is not None else None,
+        )
+    except (CandleHistoryUnavailable, ValueError) as exc:
         raise HTTPException(status_code=502, detail="No se pudieron cargar las velas de Binance Futures.") from exc
-    bars: list[dict[str, object]] = []
-    now_ms = int(time.time() * 1000)
-    for row in payload if isinstance(payload, list) else []:
-        if not isinstance(row, list) or len(row) < 5:
-            continue
-        try:
-            bars.append({
-                "time": int(float(row[0]) / 1000),
-                "open": float(row[1]), "high": float(row[2]),
-                "low": float(row[3]), "close": float(row[4]),
-                "closed": int(row[6]) < now_ms if len(row) > 6 else True,
-            })
-        except (TypeError, ValueError):
-            continue
-    binance_market_gateway.put_bars(requested, interval, bars)
-    return {"symbol": requested, "interval": interval, "bars": bars}
+    return {
+        "symbol": requested,
+        "interval": interval,
+        "bars": history.bars,
+        "source": "shared-candle-service",
+        "cache_hit": history.cache_hit,
+        "stale": history.stale,
+        "error": history.error,
+    }
 
 
 @app.get("/market/binance/walk-forward-analysis")
@@ -1430,26 +1400,11 @@ async def binance_walk_forward_analysis(
     del identity
     safe_symbol = symbol.upper()
     requested_hours = max(1, min(int(hours), 12))
-    now_ms = int(time.time() * 1000)
-    params = {"symbol": safe_symbol, "interval": "1m", "limit": requested_hours * 120}
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            response = await client.get(f"{settings.binance_base_url.rstrip('/')}/fapi/v1/klines", params=params)
-            response.raise_for_status()
-            payload = response.json()
-    except (httpx.HTTPError, ValueError) as exc:
+        history = await binance_candle_service.recent(safe_symbol, "1m", requested_hours * 120, closed_only=True)
+    except (httpx.HTTPError, ValueError, CandleHistoryUnavailable) as exc:
         raise HTTPException(status_code=502, detail="No se pudieron cargar las velas para el análisis snapshot/forward.") from exc
-
-    bars: list[dict[str, float | int]] = []
-    for row in payload if isinstance(payload, list) else []:
-        if not isinstance(row, list) or len(row) < 7:
-            continue
-        try:
-            if int(row[6]) >= now_ms:
-                continue
-            bars.append({"time": int(float(row[0]) / 1000), "open": float(row[1]), "high": float(row[2]), "low": float(row[3]), "close": float(row[4])})
-        except (TypeError, ValueError):
-            continue
+    bars = [{key: bar[key] for key in ("time", "open", "high", "low", "close")} for bar in history.bars]
     config = ScannerAnalysisConfig(
         tracker_period=max(1, min(int(tracker_period), 50)),
         stop_percent=max(0.01, min(abs(float(stop_percent)), 20)),
@@ -1462,7 +1417,7 @@ async def binance_walk_forward_analysis(
         result = await asyncio.to_thread(analyze_walk_forward, bars, config, requested_hours, requested_hours, profile)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return {"symbol": safe_symbol, "status": "VALID", "updated_at": int(time.time()), **result, "profiling": profile.snapshot()}
+    return {"symbol": safe_symbol, "status": "STALE" if history.stale else "VALID", "updated_at": int(time.time()), "candle_source": "shared-candle-service", "candle_cache_hit": history.cache_hit, **result, "profiling": profile.snapshot()}
 
 
 @app.get("/market/binance/scanner-analysis")
@@ -1533,6 +1488,7 @@ async def binance_scanner_analysis(
             "snapshot_hours": result.get("snapshot_hours", SCANNER_SNAPSHOT_HOURS),
             "evaluation_hours": result.get("evaluation_hours", SCANNER_EVALUATION_HOURS),
             "split_time": result.get("split_time"),
+            "candle_source": "BINANCE_CANDLE_SERVICE",
         }
 
     async def analyze_symbol(symbol: str) -> dict[str, object]:
@@ -1540,59 +1496,21 @@ async def binance_scanner_analysis(
             profile = Profiling(f"scanner_symbol:{symbol}")
             profile.mark("symbol_start", symbol=symbol)
 
-            async def load_new_bars(existing: list[dict[str, object]]) -> list[dict[str, object]]:
-                profile.mark("fetch_klines_start", cached_bars=len(existing), limit=safe_limit)
-                # Keep adjacent 8h snapshot + 8h forward windows. A cold cache
-                # fits in one Binance page; a warm cache appends only new bars.
-                window_start = requested_window_start
-                has_full_window = bool(existing) and int(existing[0]["time"]) <= window_start
-                cursor: int | None = max(window_start, int(existing[-1]["time"]) - 60) if has_full_window else window_start
-                now_ms = int(time.time() * 1000)
-                bars: list[dict[str, object]] = []
-                rows_received = 0
-                with profile.measure("fetch_klines"):
-                    async with httpx.AsyncClient(timeout=15) as client:
-                        while (cursor is None or cursor * 1000 < now_ms) and len(bars) < safe_limit:
-                            page_limit = min(1500, safe_limit - len(bars))
-                            params: dict[str, object] = {"symbol": symbol, "interval": "1m", "limit": page_limit}
-                            if cursor is not None:
-                                params["startTime"] = cursor * 1000
-                            response = await client.get(f"{settings.binance_base_url.rstrip('/')}/fapi/v1/klines", params=params)
-                            response.raise_for_status()
-                            payload = response.json()
-                            page = payload if isinstance(payload, list) else []
-                            rows_received += len(page)
-                            for row in page:
-                                if not isinstance(row, list) or len(row) < 7:
-                                    continue
-                                try:
-                                    # Ignore the still-forming candle and bars
-                                    # outside the shared scanner evaluation window.
-                                    timestamp = int(float(row[0]) / 1000)
-                                    if int(row[6]) >= now_ms or timestamp < window_start:
-                                        continue
-                                    bars.append({"time": timestamp, "open": float(row[1]), "high": float(row[2]), "low": float(row[3]), "close": float(row[4])})
-                                except (TypeError, ValueError):
-                                    continue
-                            if len(page) < page_limit or not page or (cursor is None and safe_limit <= 1500):
-                                break
-                            next_cursor = int(float(page[-1][0]) / 1000) + 60
-                            if next_cursor <= cursor:
-                                break
-                            cursor = next_cursor
-                profile.mark("fetch_klines_end", rows=rows_received, closed_bars=len(bars), window_start=window_start)
-                return bars
-
-            expected_latest_closed_bar = (int(time.time()) // 60) * 60 - 60
-            bars, fetch_error, changed = await _scanner_cache.refresh_bars(
-                symbol,
-                load_new_bars,
-                refresh_if=lambda existing: (
-                    not existing
-                    or int(existing[0]["time"]) > requested_window_start
-                    or int(existing[-1]["time"]) < expected_latest_closed_bar
-                ),
-            )
+            profile.mark("shared_candles_start", limit=safe_limit)
+            with profile.measure("shared_candles_read_or_append"):
+                try:
+                    history = await binance_candle_service.recent(
+                        symbol, "1m", safe_limit, closed_only=True,
+                    )
+                    bars = [
+                        {key: bar[key] for key in ("time", "open", "high", "low", "close")}
+                        for bar in history.bars
+                        if int(bar["time"]) >= requested_window_start
+                    ]
+                    fetch_error = history.error if history.stale else None
+                    changed = not history.cache_hit
+                except CandleHistoryUnavailable as exc:
+                    bars, fetch_error, changed = [], str(exc), False
             profile.mark("scanner_bars_ready", bars=len(bars), changed=changed, stale=fetch_error is not None)
             last_bar_time = int(bars[-1]["time"]) if bars else 0
             if not bars:
@@ -1668,7 +1586,13 @@ async def binance_scanner_analysis(
                 return {"symbol": symbol, "status": "ERROR", "error": str(exc), "tp_optimal_percent": None, "average_duration_minutes": None, "operations": 0, "wins": 0, "losses": 0, "equity_final": None, "final_result_usdt": None, "snapshot": None, "forward": None, "snapshot_final_result_usdt": None, "forward_final_result_usdt": None, "max_balance": None, "min_balance": None, "last_bar_time": None, "bars": 0, "profiling": profile.snapshot()}
 
             status = "STALE" if fetch_error else "VALID"
-            row: dict[str, object] = {"symbol": symbol, **analysis, "status": status, "profiling": profile.snapshot()}
+            row: dict[str, object] = {
+                "symbol": symbol, **analysis, "status": status,
+                "candle_source": "BINANCE_CANDLE_SERVICE",
+                "candle_cache_hit": history.cache_hit,
+                "candle_last_closed_time": last_bar_time,
+                "profiling": profile.snapshot(),
+            }
             if fetch_error:
                 row["error"] = fetch_error
             return row

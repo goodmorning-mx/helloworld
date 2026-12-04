@@ -15,13 +15,18 @@ import httpx
 logger = logging.getLogger("helloworld.market_gateway")
 SUPPORTED_INTERVALS = ("1m", "3m", "5m", "15m")
 MARK_PRICE_MAX_AGE_MS = 5_000
+CANDLE_CACHE_RETENTION_SECONDS = 48 * 60 * 60
 
 
 class BinanceMarketGateway:
     """One shared Binance Futures stream per symbol with an in-memory cache."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, max_cached_symbols: int = 100, max_bars_per_interval: int = 1500, retention_seconds: int = CANDLE_CACHE_RETENTION_SECONDS) -> None:
         self._bars: dict[str, dict[str, list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
+        self._bar_updated_at: dict[str, float] = {}
+        self.max_cached_symbols = max(1, int(max_cached_symbols))
+        self.max_bars_per_interval = max(1, int(max_bars_per_interval))
+        self.retention_seconds = max(60, int(retention_seconds))
         self._clients: dict[str, set[WebSocket]] = defaultdict(set)
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._last_event_ms: dict[str, int] = {}
@@ -32,6 +37,11 @@ class BinanceMarketGateway:
         self._listeners: dict[str, set[Callable[[dict[str, Any]], Awaitable[None] | None]]] = defaultdict(set)
         self._listener_tasks: set[asyncio.Task[None]] = set()
         self._lock = asyncio.Lock()
+        self._history_service: Any = None
+
+    def set_history_service(self, service: Any) -> None:
+        """Attach the canonical REST history hydrator used by all market consumers."""
+        self._history_service = service
 
     @staticmethod
     def _symbol(symbol: str) -> str:
@@ -45,7 +55,9 @@ class BinanceMarketGateway:
         return f"wss://fstream.binance.com/market/stream?streams={streams}"
 
     def snapshot(self, symbol: str, interval: str) -> list[dict[str, Any]]:
-        return list(self._bars[self._symbol(symbol)][interval])
+        normalized = self._symbol(symbol)
+        self._evict_candle_cache(time.monotonic())
+        return list(self._bars.get(normalized, {}).get(interval, []))
 
     def latest_price(self, symbol: str, max_age_ms: int = MARK_PRICE_MAX_AGE_MS) -> dict[str, Any] | None:
         """Return the canonical live mark only while its receipt time is fresh."""
@@ -69,19 +81,43 @@ class BinanceMarketGateway:
         await self._broadcast(symbol, payload)
 
     def put_bars(self, symbol: str, interval: str, bars: list[dict[str, Any]]) -> None:
-        if interval not in SUPPORTED_INTERVALS:
+        if interval not in SUPPORTED_INTERVALS or not bars:
             return
         symbol = self._symbol(symbol)
         current = self._bars[symbol][interval]
         by_time = {int(bar["time"]): bar for bar in current}
         by_time.update({int(bar["time"]): bar for bar in bars if "time" in bar})
-        self._bars[symbol][interval] = [by_time[key] for key in sorted(by_time)][-1500:]
+        self._bars[symbol][interval] = [by_time[key] for key in sorted(by_time)][-self.max_bars_per_interval:]
+        self._bar_updated_at[symbol] = time.monotonic()
+        self._evict_candle_cache(time.monotonic())
+
+    def _evict_candle_cache(self, now: float) -> None:
+        active_symbols = set(self._clients) | set(self._listeners)
+        expired = [
+            symbol for symbol, updated_at in self._bar_updated_at.items()
+            if symbol not in active_symbols and now - updated_at >= self.retention_seconds
+        ]
+        for symbol in expired:
+            self._bars.pop(symbol, None)
+            self._bar_updated_at.pop(symbol, None)
+        while len(self._bar_updated_at) > self.max_cached_symbols:
+            candidates = sorted(
+                (updated_at, symbol) for symbol, updated_at in self._bar_updated_at.items()
+                if symbol not in active_symbols
+            )
+            if not candidates:
+                break
+            _, symbol = candidates[0]
+            self._bars.pop(symbol, None)
+            self._bar_updated_at.pop(symbol, None)
 
     async def prime(self, symbol: str, interval: str, base_url: str = "https://fapi.binance.com") -> list[dict[str, Any]]:
         """Seed the shared candle hub from REST before a worker begins consuming live events."""
         symbol = self._symbol(symbol)
         if interval not in SUPPORTED_INTERVALS:
             raise ValueError(f"unsupported candle interval: {interval}")
+        if self._history_service is not None:
+            return await self._history_service.prime(symbol, interval, 1500)
         async with httpx.AsyncClient(timeout=10) as client:
             response = await client.get(f"{base_url.rstrip('/')}/fapi/v1/klines", params={"symbol": symbol, "interval": interval, "limit": 1500})
             response.raise_for_status()
@@ -154,6 +190,13 @@ class BinanceMarketGateway:
                     continue
                 for interval in SUPPORTED_INTERVALS:
                     try:
+                        if self._history_service is not None:
+                            previous = self._bars[symbol][interval][-1] if self._bars[symbol][interval] else None
+                            await self._history_service.recent(symbol, interval, 1, force_refresh=True)
+                            latest = self._bars[symbol][interval][-1] if self._bars[symbol][interval] else None
+                            if latest is not None and latest != previous:
+                                await self._broadcast(symbol, {"type": "kline", "symbol": symbol, "interval": interval, "bar": latest, "source": "rest-fallback", "server_time": time.time_ns() // 1_000_000})
+                            continue
                         response = await client.get(f"https://fapi.binance.com/fapi/v1/klines?symbol={symbol}&interval={interval}&limit=1")
                         response.raise_for_status()
                         rows = response.json()
