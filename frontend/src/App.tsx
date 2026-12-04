@@ -266,6 +266,7 @@ type ManualTrackerCutResult = {
 };
 type ManualTpEquityPoint = { targetPercent: number; equity: number; pnl: number; operations: number; wins: number; losses: number };
 type ManualTpEquityCurveView = { symbol: string; key: string; points: ManualTpEquityPoint[]; loading: boolean; error?: string };
+type ManualScannerDisplayResult = { source: 'MANUAL' | 'COMBINED'; pnl: number; targetPercent: number; operations: number; wins: number; losses: number; bars: number; lossLimitPercent?: number };
 type ManualScannerCombinedResult = ManualTrackerCutResult & {
   symbol: string;
   startTime: number;
@@ -2348,6 +2349,7 @@ function Workspace() {
   const manualScannerBarsBySymbolRef = useRef(manualScannerBarsBySymbol);
   manualScannerBarsBySymbolRef.current = manualScannerBarsBySymbol;
   const [manualCombinedScanResultsBySymbol, setManualCombinedScanResultsBySymbol] = useState<Record<string, ManualScannerCombinedResult>>({});
+  const [manualScannerCachedResultsBySymbol, setManualScannerCachedResultsBySymbol] = useState<Record<string, ManualScannerDisplayResult>>({});
   const [manualTpEquityCurve, setManualTpEquityCurve] = useState<ManualTpEquityCurveView | null>(null);
   const manualTpEquityCurveCacheRef = useRef(new Map<string, ManualTpEquityPoint[]>());
   const [manualForwardStartBySymbol, setManualForwardStartBySymbol] = useState<Record<string, number>>(() => {
@@ -2585,7 +2587,7 @@ function Workspace() {
                 const cacheKey = `manual-tp-forward-v5:${candidate.symbol}`;
                 let combined: ManualScannerCombinedResult;
                 try {
-                  const cached = await readCachedAnalysis<{ signature: string; result: ManualScannerCombinedResult }>(cacheKey, 48 * 60 * 60 * 1000);
+                  const cached = await readCachedAnalysis<{ signature: string; result: ManualScannerCombinedResult }>(cacheKey, 30 * 24 * 60 * 60 * 1000);
                   if (cached?.signature === signature) {
                     combined = cached.result;
                   } else {
@@ -2666,6 +2668,30 @@ function Workspace() {
     void runManualScanner();
     return () => { active = false; };
   }, [scannerRefreshRequest]);
+
+  // Restore the last completed Manual Tracker scan after a reload. The full
+  // Back/Forward record includes operation details for the chart; the compact
+  // per-symbol value also preserves regular manual scans that only fetched bars.
+  useEffect(() => {
+    if (!showManualTracker || broker !== 'binance' || !activeMarketSymbols.length) return;
+    let active = true;
+    const restoreManualScanCache = async () => {
+      const cachedRows = await Promise.all(activeMarketSymbols.map(async candidate => {
+        const [combined, compact] = await Promise.all([
+          readCachedAnalysis<{ signature: string; result: ManualScannerCombinedResult }>(`manual-tp-forward-v5:${candidate.symbol}`, 30 * 24 * 60 * 60 * 1000),
+          readCachedAnalysis<{ result: ManualScannerDisplayResult }>(`manual-scanner-result-v1:${candidate.symbol}`, 30 * 24 * 60 * 60 * 1000),
+        ]);
+        return { symbol: candidate.symbol, combined: combined?.result, compact: compact?.result };
+      }));
+      if (!active) return;
+      const restoredCombined = Object.fromEntries(cachedRows.flatMap(row => row.combined?.symbol === row.symbol && row.combined.status !== 'SCAN_ERROR' ? [[row.symbol, row.combined] as const] : []));
+      const restoredCompact = Object.fromEntries(cachedRows.flatMap(row => row.compact?.source === 'MANUAL' && Number.isFinite(row.compact.pnl) ? [[row.symbol, row.compact] as const] : []));
+      if (Object.keys(restoredCombined).length) setManualCombinedScanResultsBySymbol(current => ({ ...restoredCombined, ...current }));
+      if (Object.keys(restoredCompact).length) setManualScannerCachedResultsBySymbol(current => ({ ...restoredCompact, ...current }));
+    };
+    void restoreManualScanCache();
+    return () => { active = false; };
+  }, [showManualTracker, broker, activeMarketSymbols]);
 
   useEffect(() => {
     setSymbolHistoryReady(false);
@@ -5565,7 +5591,7 @@ function Workspace() {
     if (rightResult == null) return -1;
     return rightResult - leftResult || left.symbol.localeCompare(right.symbol);
   });
-  const manualScannerResultsBySymbol = useMemo(() => Object.fromEntries(activeMarketSymbols.map(candidate => {
+  const manualScannerResultsBySymbol = useMemo<Record<string, ManualScannerDisplayResult | null>>(() => Object.fromEntries(activeMarketSymbols.map(candidate => {
     const combined = manualCombinedScanResultsBySymbol[candidate.symbol];
     if (combined && combined.calibrationOperations === 0) return [candidate.symbol, null] as const;
     if (combined) return [candidate.symbol, {
@@ -5576,9 +5602,10 @@ function Workspace() {
       wins: combined.calibrationWins,
       losses: combined.calibrationLosses,
       bars: Math.max(0, Math.round((combined.cutTime - combined.startTime) / 60)),
+      lossLimitPercent: combined.lossLimitPercent ?? undefined,
     }] as const;
     const bars = (manualScannerBarsBySymbol[candidate.symbol] ?? []).slice(-480);
-    if (bars.length <= manualTrackerEffectivePeriod) return [candidate.symbol, null] as const;
+    if (bars.length <= manualTrackerEffectivePeriod) return [candidate.symbol, manualScannerCachedResultsBySymbol[candidate.symbol] ?? null] as const;
     const rawOperations = runTrackerVisualSimulation(
       bars,
       manualTrackerEffectivePeriod,
@@ -5600,8 +5627,14 @@ function Workspace() {
       true, Math.max(1, Math.round(manualTrackerEffectivePeriod)), limit,
     ).filter(operation => operation.closed);
     const pnl = operations.reduce((total, operation) => total + operation.pnl, 0);
-    return [candidate.symbol, { source: 'MANUAL' as const, pnl, targetPercent: manualTrackerTargetsBySymbol[candidate.symbol] ?? (candidate.symbol === symbol ? manualTrackerTargetPercent : manualTrackerFallbackTargetRef.current), operations: operations.length, wins: operations.filter(operation => operation.status === 'CLOSED - WIN').length, losses: operations.filter(operation => operation.status === 'CLOSED - FAILED').length, bars: bars.length }] as const;
-  })), [activeMarketSymbols, manualCombinedScanResultsBySymbol, manualScannerBarsBySymbol, manualTrackerEffectivePeriod, manualTrackerStopPercent, manualTrackerTargetPercent, manualTrackerLeverage, manualTrackerTargetsBySymbol, symbol]);
+    return [candidate.symbol, { source: 'MANUAL' as const, pnl, targetPercent: manualTrackerTargetsBySymbol[candidate.symbol] ?? (candidate.symbol === symbol ? manualTrackerTargetPercent : manualTrackerFallbackTargetRef.current), operations: operations.length, wins: operations.filter(operation => operation.status === 'CLOSED - WIN').length, losses: operations.filter(operation => operation.status === 'CLOSED - FAILED').length, bars: bars.length, lossLimitPercent: limit }] as const;
+  })), [activeMarketSymbols, manualCombinedScanResultsBySymbol, manualScannerBarsBySymbol, manualScannerCachedResultsBySymbol, manualTrackerEffectivePeriod, manualTrackerStopPercent, manualTrackerTargetPercent, manualTrackerLeverage, manualTrackerTargetsBySymbol, symbol]);
+  useEffect(() => {
+    for (const [candidateSymbol, result] of Object.entries(manualScannerResultsBySymbol)) {
+      if (!result || result.source !== 'MANUAL') continue;
+      void cacheAnalysis(`manual-scanner-result-v1:${candidateSymbol}`, { result });
+    }
+  }, [manualScannerResultsBySymbol]);
   const manualScannerCardsByResult = [...activeMarketSymbols].sort((left, right) => {
     const leftResult = manualScannerResultsBySymbol[left.symbol]?.pnl;
     const rightResult = manualScannerResultsBySymbol[right.symbol]?.pnl;
@@ -5624,7 +5657,7 @@ function Workspace() {
     <button type="button" className="manual-scanner-run" disabled={activeMarketLoading} aria-label="Volver a escanear liquidez y recalcular Tracker Manual en todos los símbolos" title={`Vuelve a consultar liquidez y ejecuta el Tracker Manual con los parámetros actuales. ${manualScanProgressDetails}`} onClick={() => { manualScanModeRef.current = 'manual'; setScannerAnalysisProgress({ completed: 0, total: 0, phase: 'LIQUIDEZ', completedSymbols: [] }); setScannerRefreshRequest(value => value + 1); }}>{activeMarketLoading ? `${scannerAnalysisProgress.phase ?? 'SCAN'} ${scannerAnalysisProgress.completed}/${scannerAnalysisProgress.total}${scannerAnalysisProgress.currentSymbol ? ` · ${scannerAnalysisProgress.currentSymbol}` : ''}` : '↻ SCAN MANUAL'}</button>
     {manualForwardWindowNeedsReset && <button type="button" className="manual-scanner-run manual-scanner-reset-window" disabled={activeMarketLoading || !symbolHistoryReady} aria-label="Restablecer Back a 8 horas y Forward a cero" title={`Restablece Start Back a 8h y Finish Back / Start Forward a la última vela cerrada. Ventana actual: Back ${formatManualStudyDuration(manualForwardBackHours)} + Forward ${formatManualStudyDuration(manualForwardEvaluationHours)}. Después pulsa SCAN TP.`} onClick={resetManualForwardWindow}>↺ 8H / FWD 0</button>}
     <button type="button" className="manual-scanner-run manual-scanner-run-auto" disabled={activeMarketLoading || !symbolHistoryReady || !committedManualForwardStartTime || !committedManualForwardCutTime} aria-label="Optimizar TP Back y recalcular el Forward" title={`Recalcula el universo líquido con Back ${manualForwardBackHours.toFixed(1)}h y Forward ${manualForwardEvaluationHours.toFixed(1)}h. Usa Start Back y la frontera Finish Back / Start Forward del gráfico; las ventanas se recalculan al soltar los marcadores. ${manualScanProgressDetails}`} onClick={() => { if (!symbolHistoryReady || !committedManualForwardStartTime || !committedManualForwardCutTime) return; manualCombinedWindowRef.current = { startTime: committedManualForwardStartTime, finishTime: committedManualForwardCutTime }; manualScanModeRef.current = 'combined'; setScannerAnalysisProgress({ completed: 0, total: 0, phase: 'LIQUIDEZ', completedSymbols: [] }); setScannerRefreshRequest(value => value + 1); }}>{activeMarketLoading ? `${scannerAnalysisProgress.phase ?? 'BACK/FWD'} ${scannerAnalysisProgress.completed}/${scannerAnalysisProgress.total}${scannerAnalysisProgress.currentSymbol ? ` · ${scannerAnalysisProgress.currentSymbol}` : ''}` : '✦ SCAN TP · BACK + FWD'}</button>
-    <div className="manual-scanner-chips" aria-label="Resultados de Scan Auto por símbolo">{manualScannerCardsByResult.map(candidate => { const candidateSymbol = candidate.symbol; const result = manualScannerResultsBySymbol[candidateSymbol]; const combined = manualCombinedScanResultsBySymbol[candidateSymbol]; const counted = scannerAnalysisProgress.completedSymbols?.includes(candidateSymbol) ?? false; const processing = scannerAnalysisProgress.currentSymbol === candidateSymbol && activeMarketLoading; const resultClass = result == null ? '' : result.pnl > 0 ? 'manual-scanner-chip-positive' : result.pnl < 0 ? 'manual-scanner-chip-negative' : ''; const resultLabel = result == null ? combined?.status === 'NO_CALIBRATION_OPERATIONS' ? 'SIN OPS' : combined?.status === 'NOT_ENOUGH_HISTORY' ? 'VENTANA CORTA' : combined?.status === 'SCAN_ERROR' ? 'ERROR' : '—' : `${result.pnl >= 0 ? '+' : ''}${result.pnl.toFixed(2)} USDT`; const title = `${result == null ? combined?.status === 'NO_CALIBRATION_OPERATIONS' ? `${candidateSymbol} · Scan completado: no hubo operaciones cerradas en Back (${formatManualStudyDuration((combined.cutTime - combined.startTime) / 3600)}).` : combined?.status === 'NOT_ENOUGH_HISTORY' ? `${candidateSymbol} · La ventana Back es demasiado corta o quedó fuera del historial descargado.` : combined?.status === 'SCAN_ERROR' ? `${candidateSymbol} · Falló la descarga o el cálculo; revisa el mensaje de estado y vuelve a escanear.` : `${candidateSymbol} · Ejecuta un scan para calcular sus resultados` : `${candidateSymbol} · Scan Auto/Back · PNL ${result.pnl >= 0 ? '+' : ''}${result.pnl.toFixed(4)} USDT · Limited −${((combined?.lossLimitPercent ?? 0) / Math.max(1, candidate.leverage ?? manualTrackerLeverage)).toFixed(3)}% precio · ${result.operations} ops (${result.wins}W/${result.losses}L) · ${result.bars} velas. Clic para ver estas operaciones en el gráfico.`}${counted ? ' · CONTABILIZADO' : ''}${processing ? ' · EN PROCESO' : ''}`; return <button key={candidateSymbol} type="button" className={`manual-scanner-chip ${candidateSymbol === symbol ? 'manual-scanner-chip-active' : ''} ${resultClass} ${counted ? 'manual-scanner-chip-counted' : ''} ${processing ? 'manual-scanner-chip-processing' : ''}`} aria-pressed={candidateSymbol === symbol} title={title} onClick={() => selectManualScannerSymbol(candidateSymbol)}><b>{candidateSymbol}</b><span>{resultLabel}</span>{counted && <em aria-label="Contabilizado">✓</em>}{processing && <em aria-label="En proceso">…</em>}</button>; })}</div>
+    <div className="manual-scanner-chips" aria-label="Resultados de Scan Auto por símbolo">{manualScannerCardsByResult.map(candidate => { const candidateSymbol = candidate.symbol; const result = manualScannerResultsBySymbol[candidateSymbol]; const combined = manualCombinedScanResultsBySymbol[candidateSymbol]; const counted = scannerAnalysisProgress.completedSymbols?.includes(candidateSymbol) ?? false; const processing = scannerAnalysisProgress.currentSymbol === candidateSymbol && activeMarketLoading; const resultClass = result == null ? '' : result.pnl > 0 ? 'manual-scanner-chip-positive' : result.pnl < 0 ? 'manual-scanner-chip-negative' : ''; const resultLabel = result == null ? combined?.status === 'NO_CALIBRATION_OPERATIONS' ? 'SIN OPS' : combined?.status === 'NOT_ENOUGH_HISTORY' ? 'VENTANA CORTA' : combined?.status === 'SCAN_ERROR' ? 'ERROR' : '—' : `${result.pnl >= 0 ? '+' : ''}${result.pnl.toFixed(2)} USDT`; const title = `${result == null ? combined?.status === 'NO_CALIBRATION_OPERATIONS' ? `${candidateSymbol} · Scan completado: no hubo operaciones cerradas en Back (${formatManualStudyDuration((combined.cutTime - combined.startTime) / 3600)}).` : combined?.status === 'NOT_ENOUGH_HISTORY' ? `${candidateSymbol} · La ventana Back es demasiado corta o quedó fuera del historial descargado.` : combined?.status === 'SCAN_ERROR' ? `${candidateSymbol} · Falló la descarga o el cálculo; revisa el mensaje de estado y vuelve a escanear.` : `${candidateSymbol} · Ejecuta un scan para calcular sus resultados` : `${candidateSymbol} · Scan Auto/Back · PNL ${result.pnl >= 0 ? '+' : ''}${result.pnl.toFixed(4)} USDT · Limited −${((result.lossLimitPercent ?? combined?.lossLimitPercent ?? 0) / Math.max(1, candidate.leverage ?? manualTrackerLeverage)).toFixed(3)}% precio · ${result.operations} ops (${result.wins}W/${result.losses}L) · ${result.bars} velas. Clic para ver estas operaciones en el gráfico.`}${counted ? ' · CONTABILIZADO' : ''}${processing ? ' · EN PROCESO' : ''}`; return <button key={candidateSymbol} type="button" className={`manual-scanner-chip ${candidateSymbol === symbol ? 'manual-scanner-chip-active' : ''} ${resultClass} ${counted ? 'manual-scanner-chip-counted' : ''} ${processing ? 'manual-scanner-chip-processing' : ''}`} aria-pressed={candidateSymbol === symbol} title={title} onClick={() => selectManualScannerSymbol(candidateSymbol)}><b>{candidateSymbol}</b><span>{resultLabel}</span>{counted && <em aria-label="Contabilizado">✓</em>}{processing && <em aria-label="En proceso">…</em>}</button>; })}</div>
   </div> : null;
   const manualTrackerStatusBar = showManualTracker ? manualScannerChips : null;
   const statusBarMessage = paperSyncError || binanceLeverageError || activeMarketError || productionWorkerError;
