@@ -5327,14 +5327,15 @@ function Workspace() {
       limited: operation.limited,
       closeReason: operation.closeReason,
       status: operation.status as Drawing['status'],
-      // The simulator records close events at the next candle boundary; chart
-      // candles are keyed by their open, so shift each event onto its source bar.
-      start: { time: (operation.start.time - 60) as UTCTimestamp, price: operation.start.price },
-      end: { time: (operation.end.time - 60) as UTCTimestamp, price: operation.end.price },
-      stop: { time: (operation.end.time - 60) as UTCTimestamp, price: operation.stop.price },
-      limitedStop: operation.limited && operation.limitedStopRoePercent != null ? { time: (operation.end.time - 60) as UTCTimestamp, price: operation.start.price * (1 - (operation.side === 'long' ? 1 : -1) * operation.limitedStopRoePercent / Math.max(1, operation.leverage) / 100) } : undefined,
+      // Simulation event times already use the source candle's chart key.
+      // Unlike the standalone manual calculation, scan Back/Forward results
+      // have no +60s display adjustment to undo here.
+      start: { time: operation.start.time as UTCTimestamp, price: operation.start.price },
+      end: { time: operation.end.time as UTCTimestamp, price: operation.end.price },
+      stop: { time: operation.end.time as UTCTimestamp, price: operation.stop.price },
+      limitedStop: operation.limited && operation.limitedStopRoePercent != null ? { time: operation.end.time as UTCTimestamp, price: operation.start.price * (1 - (operation.side === 'long' ? 1 : -1) * operation.limitedStopRoePercent / Math.max(1, operation.leverage) / 100) } : undefined,
       limitedStopRoePercent: operation.limitedStopRoePercent,
-      target: { time: (operation.end.time - 60) as UTCTimestamp, price: operation.target.price },
+      target: { time: operation.end.time as UTCTimestamp, price: operation.target.price },
       pnl: operation.pnl,
       notional: operation.notional,
       margin: operation.leverage > 0 ? operation.notional / operation.leverage : undefined,
