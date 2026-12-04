@@ -541,12 +541,6 @@
 .manual-extreme-points-toggle { min-height: 25px; padding: .15rem .35rem; border: 1px solid #536779; border-radius: 5px; background: #18232e; color: #9aabc0; font: 800 .56rem 'DM Mono', monospace; cursor: pointer; }
 .manual-extreme-points-toggle.is-visible { border-color: #22d3ee; background: #10252c; color: #67e8f9; }
 .manual-control-period > .manual-period-indicator { width: 3.2rem; }
-.manual-control-scanner-sum { border-color: #80601f; background: #1b170f; }
-.manual-control-scanner-sum > strong { color: #f5c45e; }
-.manual-control-scanner-sum.profit-positive { border-color: #287653; background: #0d1b17; }
-.manual-control-scanner-sum.profit-positive > strong { color: #55e1a0; }
-.manual-control-scanner-sum.profit-negative { border-color: #8b4147; background: #211316; }
-.manual-control-scanner-sum.profit-negative > strong { color: #ff8588; }
 .manual-control-scanner-result { border-color: #286779; background: #0d1a20; }
 .manual-control-scanner-result > strong { color: #67dcf4; }
 .manual-control-scanner-result.profit-positive { border-color: #287653; background: #0d1b17; }
@@ -625,6 +619,9 @@
 .manual-scanner-run:hover:not(:disabled) { border-color: #71d7ff; background: #12303b; }
 .manual-scanner-run-auto { border-color: #9b72e8; background: #241b35; color: #d1adff; }
 .manual-scanner-run-auto:hover:not(:disabled) { border-color: #d1adff; background: #33244a; }
+.manual-scanner-run-auto.has-scan-result { display: inline-flex; align-items: center; gap: .4rem; border-color: #287653; background: #0d1b17; color: #b8f7d5; }
+.manual-scanner-run-auto.has-scan-result:hover:not(:disabled) { border-color: #55e1a0; background: #10251c; }
+.manual-scanner-scan-total { color: #55e1a0; font: 900 .55rem 'DM Mono', monospace; }
 .manual-scanner-reset-window { border-color: #876526; background: #241d10; color: #ffd778; }
 .manual-scanner-reset-window:hover:not(:disabled) { border-color: #d9a63d; background: #332710; color: #ffe8a6; }
 .manual-scanner-run-forward { border-color: #167e91; background: #0b2630; color: #64e8f5; }
