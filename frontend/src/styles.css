@@ -593,6 +593,11 @@
 .forward-study-position .position-entry { stroke: #27e5f4; stroke-width: 2; stroke-dasharray: 5 3; }
 .forward-study-position .paper-current-price { stroke: #27e5f4; stroke-width: 2.2; }
 .forward-study-position .tracker-limited-stop-line { stroke: #27e5f4; }
+.tracker-limited-operation .position-profit, .tracker-limited-operation .position-risk, .tracker-limited-operation .position-loss-closed { fill: #ff98005c; stroke: #ff9800; stroke-width: 2.8; }
+.tracker-limited-operation .position-entry, .forward-calibration-position.tracker-limited-operation .position-entry, .forward-study-position.tracker-limited-operation .position-entry { stroke: #ff9800; stroke-width: 3; stroke-dasharray: 5 3; }
+.forward-study-position.tracker-limited-operation .tracker-limited-stop-line, .forward-calibration-position.tracker-limited-operation .tracker-limited-stop-line { stroke: #ffb52e; }
+.manual-tracker-limited-row td { background: #2b1b08; color: #ffd08a !important; }
+.manual-tracker-limited-row td:last-child { color: #ffad33 !important; font-weight: 900; }
 .manual-forward-cut-metrics b.forward-equity-carry { color: #83f5ff; }
 .manual-forward-heading { display: grid; gap: .18rem; color: #8cecf5; font: 800 .58rem 'DM Mono', monospace; letter-spacing: .06em; }
 .manual-forward-heading small, .manual-forward-note { color: #91a9b3; font: 500 .49rem 'DM Mono', monospace; letter-spacing: 0; line-height: 1.4; }
