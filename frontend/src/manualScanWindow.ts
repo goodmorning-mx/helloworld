@@ -5,6 +5,8 @@ export type ManualScanWindowRequest = {
   finishTime: number;
 };
 
+export const MANUAL_SCAN_INITIAL_BACK_HOURS = 8;
+
 /** Build a trailing marker window ending at a known closed candle timestamp. */
 export function trailingManualScanWindow(
   latestClosedCandleTime: number,

@@ -1,15 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveManualScanWindow, trailingManualScanWindow } from '../src/manualScanWindow.ts';
+import { MANUAL_SCAN_INITIAL_BACK_HOURS, resolveManualScanWindow, trailingManualScanWindow } from '../src/manualScanWindow.ts';
 
 const minuteBars = (count: number, start = 1_800_000_000) => Array.from({ length: count }, (_, index) => ({ time: start + index * 60 }));
 
 test('sets the marker range to the selected duration ending on the latest closed candle', () => {
   const latestClosedCandleTime = 1_800_000_000;
-  assert.deepEqual(trailingManualScanWindow(latestClosedCandleTime, 8), {
-    startTime: latestClosedCandleTime - 8 * 60 * 60,
+  assert.equal(MANUAL_SCAN_INITIAL_BACK_HOURS, 8);
+  const initialScanWindow = trailingManualScanWindow(latestClosedCandleTime, MANUAL_SCAN_INITIAL_BACK_HOURS);
+  assert.deepEqual(initialScanWindow, {
+    startTime: latestClosedCandleTime - MANUAL_SCAN_INITIAL_BACK_HOURS * 60 * 60,
     finishTime: latestClosedCandleTime,
   });
+  assert.equal(latestClosedCandleTime - Number(initialScanWindow?.finishTime), 0, 'Forward starts at the last closed candle and has zero duration initially');
   assert.deepEqual(trailingManualScanWindow(latestClosedCandleTime, 2.5), {
     startTime: latestClosedCandleTime - 2.5 * 60 * 60,
     finishTime: latestClosedCandleTime,
