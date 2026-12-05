@@ -4841,16 +4841,18 @@ function Workspace() {
   const selectedManualCombinedScan = manualCombinedScanResultsBySymbol[symbol] ?? null;
   const activeManualBackOperations = selectedManualScanMatchesCurrent
     ? selectedManualScannerResult?.operationDetails ?? []
-    : currentManualForwardCutStudy && !currentManualForwardCutStudy.loading && currentManualForwardCutResult
-      ? currentManualForwardCutResult.calibrationOperationDetails
-      : manualTrackerOperations;
+    // A TP edit invalidates the prefabricated chip result. In that state the
+    // visible Back tracker must use the worker simulation for the edited TP,
+    // not the independent TP-optimized calibration retained by the forward
+    // study.
+    : manualTrackerOperations;
   const activeManualCombinedResult = selectedManualScanMatchesCurrent && selectedManualScannerResult?.source === 'COMBINED'
     ? selectedManualCombinedScan
     : currentManualForwardCutStudy && !currentManualForwardCutStudy.loading
       ? currentManualForwardCutResult ?? null
       : null;
   const hasForwardCalibration = selectedManualScanMatchesCurrent || Boolean(currentManualForwardCutStudy && !currentManualForwardCutStudy.loading && currentManualForwardCutResult);
-  const manualTrackerDrawings: Drawing[] = showManualTracker && !hasForwardCalibration ? manualTrackerOperations.filter(operation => operation.closed).slice(-120).map(operation => ({
+  const manualTrackerDrawings: Drawing[] = showManualTracker && !selectedManualScanMatchesCurrent ? manualTrackerOperations.filter(operation => operation.closed).slice(-120).map(operation => ({
     id: `manual-${operation.id}`,
     symbol,
     type: operation.side,
@@ -4922,7 +4924,7 @@ function Workspace() {
       minRoe: operation.minRoe,
       realMinRoe: operation.realMinRoe,
     });
-  const calibrationStudyDrawings: Drawing[] = showManualTracker && broker === 'binance' && !replayState.active && hasForwardCalibration
+  const calibrationStudyDrawings: Drawing[] = showManualTracker && broker === 'binance' && !replayState.active && hasForwardCalibration && selectedManualScanMatchesCurrent
     ? activeManualBackOperations.filter(operation => operation.closed).slice(-120).map(operation => mapForwardStudyOperation(operation, 'CALIBRATION'))
     : [];
   const forwardStudyDrawings: Drawing[] = showManualTracker && broker === 'binance' && !replayState.active && activeManualCombinedResult?.status === 'READY'
