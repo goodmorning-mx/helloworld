@@ -6,7 +6,7 @@ import LabWindow, { type LabRecommendations } from './LabWindow';
 import { cacheAnalysis, cacheBars, preloadRecentBars, readCachedAnalysis, readCachedBars, requestRecentBars, type MarketBar } from './marketData';
 import { calculateDailyTimeWindow, calculateHeikinAshi, calculateHeikinAshiBar, calculateRsi, calculateSslChannel, calculateTrackerCloseReason, calculateTrackerLevels, calculateTrackerSignal, calculateWickExtensions, IncrementalIndicatorSeries } from './indicators';
 import { tradingCosts, tradingCostRate } from './tradingCosts';
-import { resolveManualScanWindow } from './manualScanWindow';
+import { resolveManualScanWindow, trailingManualScanWindow } from './manualScanWindow';
 import { sliceManualBacktestWindow } from './manualBacktestWindow';
 import { mergeTickBar, upsertLiveBar } from './liveBars';
 import { Profiling, type ProfilingSnapshot } from './profiling';
@@ -1936,6 +1936,18 @@ function Workspace() {
         if (!active) return;
         const savedUniverse = Array.isArray(snapshot.universe) ? snapshot.universe : universe;
         const savedRows = Array.isArray(snapshot.symbols) ? snapshot.symbols : [];
+        if (manualScanMode !== 'combined') {
+          const selectedScanRow = savedRows.find(row => row.symbol.toUpperCase() === symbol.toUpperCase() && Number.isFinite(Number(row.last_bar_time)))
+            ?? savedRows.find(row => Number.isFinite(Number(row.last_bar_time)));
+          const latestClosedCandleTime = Number(selectedScanRow?.last_bar_time);
+          const markerWindow = trailingManualScanWindow(latestClosedCandleTime, scannerWindowHours);
+          if (markerWindow) {
+            setManualForwardStartBySymbol(current => ({ ...current, [symbol]: markerWindow.startTime }));
+            setManualForwardBoundaryBySymbol(current => ({ ...current, [symbol]: markerWindow.finishTime }));
+            manualCombinedWindowRef.current = markerWindow;
+            manualForwardFitRef.current = null;
+          }
+        }
         setActiveMarketSymbols(savedUniverse);
         setScannerAnalysisBySymbol(Object.fromEntries(savedRows.map(row => [row.symbol, row])));
         const lastScannedAt = snapshot.last_scanned_at ?? snapshot.updated_at ?? null;

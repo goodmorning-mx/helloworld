@@ -1,8 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveManualScanWindow } from '../src/manualScanWindow.ts';
+import { resolveManualScanWindow, trailingManualScanWindow } from '../src/manualScanWindow.ts';
 
 const minuteBars = (count: number, start = 1_800_000_000) => Array.from({ length: count }, (_, index) => ({ time: start + index * 60 }));
+
+test('sets the marker range to the selected duration ending on the latest closed candle', () => {
+  const latestClosedCandleTime = 1_800_000_000;
+  assert.deepEqual(trailingManualScanWindow(latestClosedCandleTime, 8), {
+    startTime: latestClosedCandleTime - 8 * 60 * 60,
+    finishTime: latestClosedCandleTime,
+  });
+  assert.deepEqual(trailingManualScanWindow(latestClosedCandleTime, 2.5), {
+    startTime: latestClosedCandleTime - 2.5 * 60 * 60,
+    finishTime: latestClosedCandleTime,
+  });
+  assert.equal(trailingManualScanWindow(latestClosedCandleTime, 0), null);
+});
 
 test('resolves the Back window and zero-hour Forward at a symbol latest candle', () => {
   const bars = minuteBars(960);

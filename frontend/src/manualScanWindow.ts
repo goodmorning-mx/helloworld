@@ -5,6 +5,23 @@ export type ManualScanWindowRequest = {
   finishTime: number;
 };
 
+/** Build a trailing marker window ending at a known closed candle timestamp. */
+export function trailingManualScanWindow(
+  latestClosedCandleTime: number,
+  durationHours: number,
+): ManualScanWindowRequest | null {
+  if (
+    !Number.isFinite(latestClosedCandleTime)
+    || latestClosedCandleTime <= 0
+    || !Number.isFinite(durationHours)
+    || durationHours <= 0
+  ) return null;
+  return {
+    startTime: latestClosedCandleTime - durationHours * 60 * 60,
+    finishTime: latestClosedCandleTime,
+  };
+}
+
 export type ResolvedManualScanWindow = {
   startIndex: number;
   cutIndex: number;
