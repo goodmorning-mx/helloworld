@@ -1417,35 +1417,41 @@ function Workspace() {
   const manualTrackerEffectivePeriod = Number.isFinite(manualTrackerParsedPeriod)
     ? Math.max(4, Math.min(20, Math.round(manualTrackerParsedPeriod)))
     : manualTrackerPeriod;
-  const stepManualTrackerTarget = (direction: -1 | 1) => {
-    const next = Math.max(.05, Math.min(20, Number((manualTrackerTargetPercent + direction * .05).toFixed(2))));
+  const applyManualTrackerTarget = (value: number, normalizeDraft = true) => {
+    const next = Math.max(.05, Math.min(20, Number(value.toFixed(2))));
     setManualTrackerTargetPercent(next);
-    setManualTrackerTargetDraft(next.toFixed(2));
+    if (normalizeDraft) setManualTrackerTargetDraft(next.toFixed(2));
     localStorage.setItem('helloworld-manual-tracker-tp-percent', String(next));
     setManualTrackerTargetsBySymbol(current => {
       const updated = { ...current, [symbol]: next };
       localStorage.setItem('helloworld-manual-tracker-tp-by-symbol', JSON.stringify(updated));
       return updated;
     });
+  };
+  const changeManualTrackerTargetDraft = (draft: string) => {
+    setManualTrackerTargetDraft(draft);
+    const parsed = Number(draft);
+    // Apply every complete, valid value as it is entered so the Tracker Back
+    // follows the control without waiting for blur/Enter. Intermediate text
+    // such as an empty field or "0." remains editable and is ignored.
+    if (draft.trim() && Number.isFinite(parsed) && parsed >= .05 && parsed <= 20) {
+      applyManualTrackerTarget(parsed, false);
+    }
+  };
+  const stepManualTrackerTarget = (direction: -1 | 1) => {
+    applyManualTrackerTarget(manualTrackerTargetPercent + direction * .05);
   };
   const commitManualTrackerTarget = () => {
     const parsed = Number(manualTrackerTargetDraft);
     const next = Number.isFinite(parsed) && parsed > 0
       ? Math.max(.05, Math.min(20, Number(parsed.toFixed(2))))
       : manualTrackerTargetPercent;
-    setManualTrackerTargetPercent(next);
-    setManualTrackerTargetDraft(next.toFixed(2));
-    localStorage.setItem('helloworld-manual-tracker-tp-percent', String(next));
-    setManualTrackerTargetsBySymbol(current => {
-      const updated = { ...current, [symbol]: next };
-      localStorage.setItem('helloworld-manual-tracker-tp-by-symbol', JSON.stringify(updated));
-      return updated;
-    });
+    applyManualTrackerTarget(next);
   };
   useEffect(() => {
     const next = manualTrackerTargetsBySymbol[symbol] ?? manualTrackerFallbackTargetRef.current;
     setManualTrackerTargetPercent(current => current === next ? current : next);
-    setManualTrackerTargetDraft(current => current === next.toFixed(2) ? current : next.toFixed(2));
+    setManualTrackerTargetDraft(current => Number(current) === next ? current : next.toFixed(2));
     localStorage.setItem('helloworld-manual-tracker-tp-percent', String(next));
   }, [symbol, manualTrackerTargetsBySymbol]);
   useEffect(() => {
@@ -4532,7 +4538,7 @@ function Workspace() {
       if (active) setManualForwardCutStudy({ symbol, startTime: committedManualForwardStartTime, cutTime, forwardStartTime: committedManualForwardTestStartTime, forwardFinishTime: committedManualForwardTestFinishTime, loading: false, result: lastResultForSymbol, error: error instanceof Error ? error.message : 'No se pudo calcular el forward.' });
     });
     return () => { active = false; };
-  }, [showManualTracker, broker, symbolHistoryReady, symbol, replayState.active, manualForwardClosedBars, manualForwardStartIndex, committedManualForwardStartTime, committedManualForwardCutTime, committedManualForwardTestStartIndex, committedManualForwardTestStartTime, committedManualForwardTestFinishIndex, committedManualForwardTestFinishTime, manualTrackerEffectivePeriod, manualForwardMinSegmentBars, manualTrackerStopPercent, manualTrackerLeverage, manualTrackerTargetPercent, manualCombinedScanResultsBySymbol]);
+  }, [showManualTracker, broker, symbolHistoryReady, symbol, replayState.active, manualForwardClosedBars, manualForwardStartIndex, committedManualForwardStartTime, committedManualForwardCutTime, committedManualForwardTestStartIndex, committedManualForwardTestStartTime, committedManualForwardTestFinishIndex, committedManualForwardTestFinishTime, manualTrackerEffectivePeriod, manualForwardMinSegmentBars, manualTrackerStopPercent, manualTrackerLeverage, manualCombinedScanResultsBySymbol]);
 
   function manualForwardIndexAtClientX(clientX: number) {
     const bounds = chartStage.current?.getBoundingClientRect();
@@ -5481,7 +5487,7 @@ function Workspace() {
       <article className={`manual-control-tile manual-control-scanner-result ${manualCombinedTotalForwardPnl > 0 ? 'profit-positive' : manualCombinedTotalForwardPnl < 0 ? 'profit-negative' : ''}`} title={`Suma del PNL Forward de ${manualCombinedForwardRows.length} símbolos; ventana Forward actual ${formatManualStudyDuration(manualForwardEvaluationHours)}.`}><small>SUMA DEL FORWARD · TODOS</small><strong>{manualCombinedForwardRows.length ? `${manualCombinedTotalForwardPnl >= 0 ? '+' : ''}${manualCombinedTotalForwardPnl.toFixed(2)} USDT` : '—'}</strong><em>{manualCombinedForwardRows.length}/{activeMarketSymbols.length} símbolos · ventana {formatManualStudyDuration(manualForwardEvaluationHours)}</em></article>
     </div>
     <div className="manual-tracker-summary-row" aria-label="Resultados del Scan Back y sumas de los trackers Back y Forward">
-      <article className="manual-control-tile manual-control-tp"><small>TP OBJETIVO</small><div className="manual-target-control"><button type="button" aria-label="Bajar TP en 0.05 puntos porcentuales" title="Bajar TP 0.05%" disabled={manualTrackerTargetPercent <= .05} onClick={() => stepManualTrackerTarget(-1)}>−</button><input className="manual-target-input" type="number" aria-label="TP del Tracker Manual en porcentaje" title="Escribe el TP manualmente (0.05% a 20%)" min="0.05" max="20" step="0.01" value={manualTrackerTargetDraft} onChange={event => setManualTrackerTargetDraft(event.target.value)} onBlur={commitManualTrackerTarget} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /><span className="manual-target-percent">%</span><button type="button" aria-label="Subir TP en 0.05 puntos porcentuales" title="Subir TP 0.05%" disabled={manualTrackerTargetPercent >= 20} onClick={() => stepManualTrackerTarget(1)}>+</button><button type="button" className="manual-optimal-tp-button" aria-label={`Restablecer TP óptimo para ${symbol}`} title={manualTrackerOptimalTargetsBySymbol[symbol] == null ? 'Ejecuta SCAN TP + FORWARD para guardar el TP optimizado de este símbolo' : `Restaurar TP óptimo de ${symbol}: ${manualTrackerOptimalTargetsBySymbol[symbol].toFixed(2)}%`} disabled={manualTrackerOptimalTargetsBySymbol[symbol] == null} onClick={restoreManualTrackerOptimalTarget}>↺</button></div></article>
+      <article className="manual-control-tile manual-control-tp"><small>TP OBJETIVO</small><div className="manual-target-control"><button type="button" aria-label="Bajar TP en 0.05 puntos porcentuales" title="Bajar TP 0.05%" disabled={manualTrackerTargetPercent <= .05} onClick={() => stepManualTrackerTarget(-1)}>−</button><input className="manual-target-input" type="number" aria-label="TP del Tracker Manual en porcentaje" title="Escribe el TP manualmente (0.05% a 20%)" min="0.05" max="20" step="0.01" value={manualTrackerTargetDraft} onChange={event => changeManualTrackerTargetDraft(event.target.value)} onBlur={commitManualTrackerTarget} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /><span className="manual-target-percent">%</span><button type="button" aria-label="Subir TP en 0.05 puntos porcentuales" title="Subir TP 0.05%" disabled={manualTrackerTargetPercent >= 20} onClick={() => stepManualTrackerTarget(1)}>+</button><button type="button" className="manual-optimal-tp-button" aria-label={`Restablecer TP óptimo para ${symbol}`} title={manualTrackerOptimalTargetsBySymbol[symbol] == null ? 'Ejecuta SCAN TP + FORWARD para guardar el TP optimizado de este símbolo' : `Restaurar TP óptimo de ${symbol}: ${manualTrackerOptimalTargetsBySymbol[symbol].toFixed(2)}%`} disabled={manualTrackerOptimalTargetsBySymbol[symbol] == null} onClick={restoreManualTrackerOptimalTarget}>↺</button></div></article>
       <article className={`manual-control-tile manual-control-scanner-result ${selectedSymbolScannerBack == null ? '' : 'profit-positive'}`} title="Máximo PNL realizado en Back desde el balance inicial de 100 USDT; mismo valor que muestra el chip del símbolo"><small>MAX BACK · {selectedManualBackScan ? formatManualStudyDuration((selectedManualBackScan.cutTime - selectedManualBackScan.startTime) / 3600) : formatManualStudyDuration(manualForwardBackHours)} · {symbol}</small><strong>{selectedSymbolScannerBack == null ? '—' : `+${selectedSymbolScannerBack.toFixed(2)} USDT`}</strong><em>{selectedManualBackScan ? selectedManualBackScan.calibrationOperations > 0 ? 'Mismo máximo que el chip' : 'Sin operaciones cerradas en Back' : 'Ejecuta Scan TP · Back'}</em></article>
       <article className="manual-control-tile manual-control-result" title={`Suma de operaciones cerradas del Tracker Back ${formatManualStudyDuration(manualForwardBackHours)} entre Start y Finish, con TP ${manualTrackerTargetPercent.toFixed(2)}% y N ${manualTrackerEffectivePeriod}.`}><small>SUMA DEL SÍMBOLO · BACK · {symbol}</small><strong className={manualControlPnl >= 0 ? 'tracker-stat-win' : 'tracker-stat-loss'}>{manualControlPnl >= 0 ? '+' : ''}{manualControlPnl.toFixed(4)} USDT</strong><em>Balance {manualControlBalance.toFixed(4)} · {manualControlOperations} ops · {manualControlWins}W/{manualControlLosses}L · {manualControlOperations ? `${(manualControlWins / manualControlOperations * 100).toFixed(1)}% win` : '—'}</em></article>
       <article className="manual-control-tile manual-control-forward-sum" title={`Suma de ${manualForwardTrackerOperations.length} operaciones cerradas del Tracker Forward para ${symbol}.`}><small>SUMA DEL FORWARD · {symbol}</small><strong>{manualForwardTrackerPnlReady ? `${manualForwardTrackerPnl >= 0 ? '+' : ''}${manualForwardTrackerPnl.toFixed(4)} USDT` : '—'}</strong><em>{manualForwardTrackerPnlReady ? `${manualForwardTrackerOperations.length} ops · base 100 USDT` : 'Ejecuta Scan TP · Back + Forward'}</em></article>
