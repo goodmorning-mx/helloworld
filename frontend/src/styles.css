@@ -483,6 +483,8 @@
 .manual-balance-equity-legend-initial { background: #f5c451; }
 .manual-balance-equity-legend small { margin-left: auto; color: #738699; }
 .manual-balance-message { margin: .8rem .2rem; color: #a8bac8; font: 600 .58rem 'DM Mono', monospace; }
+.manual-tracker-recalculating { color: #f5c451; font-style: normal; animation: manual-tracker-recalculating-pulse 1.1s ease-in-out infinite alternate; }
+@keyframes manual-tracker-recalculating-pulse { from { opacity: .58; } to { opacity: 1; } }
 .manual-tp-max-panel { min-width: 0; margin: .65rem 0 .9rem; padding: .65rem .8rem; border: 1px solid #625026; border-radius: 9px; background: linear-gradient(115deg, #11171b, #10171d 58%, #1b190f); }
 .manual-tp-max-panel > header { display: flex; align-items: center; justify-content: space-between; gap: .7rem; margin-bottom: .3rem; }
 .manual-tp-max-panel > header div { display: grid; gap: .18rem; }
