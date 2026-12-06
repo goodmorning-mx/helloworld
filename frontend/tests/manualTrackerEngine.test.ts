@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { calculateTrackerLevels, calculateTrackerSignal } from '../src/indicators.ts';
-import { runTrackerVisualSimulation } from '../src/manualTrackerEngine.ts';
+import { MANUAL_TRACKER_TP_STEP_PERCENT, optimizeManualTrackerTarget, runTrackerVisualSimulation } from '../src/manualTrackerEngine.ts';
 
 const makeBars = (count: number) => Array.from({ length: count }, (_, index) => {
   const close = 100 + Math.sin(index / 3.8) * 2.8 + Math.sin(index / 11) * 3.4 + index * 0.018;
@@ -41,4 +41,21 @@ test('precomputed Tracker signals preserve the exact limited-operation results',
   const prefabricated = simulate(signals);
   assert.ok(baseline.length > 0, 'fixture exercises completed Tracker operations');
   assert.deepEqual(prefabricated, baseline);
+});
+
+test('TP optimization reports the maximum compounded balance for every 0.05% candidate', async () => {
+  const result = await optimizeManualTrackerTarget(makeBars(180), 6, 0.2, 8);
+  const candidatesWithOperations = result.curve.filter(point => point.operations > 0);
+
+  assert.equal(result.curve.length, 400);
+  assert.equal(result.curve[0].targetPercent, MANUAL_TRACKER_TP_STEP_PERCENT);
+  assert.equal(result.curve.at(-1)?.targetPercent, 20);
+  assert.ok(candidatesWithOperations.length > 0, 'fixture exercises TP candidates with closed operations');
+  assert.ok(result.curve.every(point => point.maxBalance >= 100));
+
+  const maximum = candidatesWithOperations.reduce((best, point) =>
+    point.maxBalance > best.maxBalance || (point.maxBalance === best.maxBalance && point.equity > best.equity) ? point : best,
+  );
+  assert.equal(result.targetPercent, maximum.targetPercent);
+  assert.equal(result.pnl, maximum.pnl);
 });

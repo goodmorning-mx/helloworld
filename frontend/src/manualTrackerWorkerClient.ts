@@ -1,5 +1,5 @@
 import type { MarketBar } from './marketData';
-import type { ManualTrackerCutResult, TrackerVirtualOperation } from './manualTrackerEngine';
+import type { ManualTpEquityPoint, ManualTrackerCutResult, TrackerVirtualOperation } from './manualTrackerEngine';
 
 type AnalyzeRequest = {
   type: 'analyze';
@@ -12,7 +12,7 @@ type AnalyzeRequest = {
   trackerPeriod: number;
   stopPercent: number;
   leverage: number;
-  frozenFit?: { targetPercent: number; pnl: number; curve?: Array<{ targetPercent: number; equity: number; pnl: number; operations: number; wins: number; losses: number }> };
+  frozenFit?: { targetPercent: number; pnl: number; curve?: ManualTpEquityPoint[] };
 };
 
 type SimulateRequest = {
