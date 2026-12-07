@@ -4702,7 +4702,7 @@ function Workspace() {
   const manualForwardTimeToCoordinate = useCallback((time: number) => {
     const x = chartRef.current?.timeScale().timeToCoordinate(time as UTCTimestamp);
     return x == null ? null : Number(x);
-  }, []);
+  }, [viewportRevision]);
 
   function selectManualScannerSymbol(nextSymbol: string) {
     const scanned = manualScannerDisplayResultsRef.current[nextSymbol];
