@@ -56,7 +56,7 @@ export type ManualTrackerCutResult = {
   forwardMaxDrawdownPercent: number | null;
   status: 'READY' | 'NOT_ENOUGH_HISTORY' | 'NO_CALIBRATION_OPERATIONS' | 'NO_FORWARD_OPERATIONS' | 'SCAN_ERROR';
 };
-export type ManualTpEquityPoint = { targetPercent: number; equity: number; maxBalance: number; pnl: number; operations: number; wins: number; losses: number };
+export type ManualTpEquityPoint = { targetPercent: number; equity: number; maxBalance: number; minBalance: number; pnl: number; operations: number; wins: number; losses: number };
 export type ManualScannerDisplayResult = {
   source: 'MANUAL' | 'COMBINED'; pnl: number; maxPnl: number; maxBalance: number; targetPercent: number;
   operations: number; wins: number; losses: number; bars: number; lossLimitPercent?: number;
@@ -70,7 +70,7 @@ export type ManualScannerCombinedResult = ManualTrackerCutResult & {
   forwardEndTime: number;
 };
 export type ManualScanArtifact = {
-  schemaVersion: 1 | 2;
+  schemaVersion: 1 | 2 | 3;
   scanId: string | null;
   symbol: string;
   signature: string;
@@ -378,10 +378,15 @@ export async function calculateManualTrackerTpEquityCurve(
       MANUAL_TRACKER_INITIAL_BALANCE_USDT,
       ...operations.map(operation => operation.balanceAfter ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT),
     );
+    const minBalance = Math.min(
+      MANUAL_TRACKER_INITIAL_BALANCE_USDT,
+      ...operations.map(operation => operation.balanceAfter ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT),
+    );
     points.push({
       targetPercent,
       equity: operations[operations.length - 1]?.balanceAfter ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT,
       maxBalance,
+      minBalance,
       pnl,
       operations: operations.length,
       wins: operations.filter(operation => operation.status === 'CLOSED - WIN').length,

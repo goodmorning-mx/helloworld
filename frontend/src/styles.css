@@ -518,6 +518,39 @@
 .manual-tp-max-legend-optimum { background: #f5c451; }
 .manual-tp-max-legend-active { background: #55e1a0; }
 .manual-tp-max-legend small { margin-left: auto; color: #738699; }
+.manual-tp-min-panel { min-width: 0; margin: .65rem 0 .9rem; padding: .65rem .8rem; border: 1px solid #653e48; border-radius: 9px; background: linear-gradient(115deg, #11171b, #10171d 58%, #1d1217); }
+.manual-tp-min-panel > header { display: flex; align-items: center; justify-content: space-between; gap: .7rem; margin-bottom: .3rem; }
+.manual-tp-min-panel > header div { display: grid; gap: .18rem; }
+.manual-tp-min-panel > header span { color: #67d9ec; font: 600 .5rem 'DM Mono', monospace; letter-spacing: .1em; }
+.manual-tp-min-panel > header strong { color: #e8edf5; font: 800 .72rem 'DM Mono', monospace; }
+.manual-tp-min-panel > header small { color: #cf8290; font: 600 .53rem 'DM Mono', monospace; text-align: right; }
+.manual-tp-min-chart-wrap { position: relative; min-width: 0; }
+.manual-tp-min-chart { display: block; width: 100%; height: 220px; overflow: visible; touch-action: pan-y; }
+.manual-tp-min-gridline { stroke: #273642; stroke-width: 1; }
+.manual-tp-min-axis-label { fill: #8ea3b4; font: 10px 'DM Mono', monospace; }
+.manual-tp-min-axis-title { fill: #9aafbe; font: 700 9px 'DM Mono', monospace; letter-spacing: .08em; }
+.manual-tp-min-base-guide { stroke: #e4b94b; stroke-width: 1; stroke-dasharray: 4 4; opacity: .62; }
+.manual-tp-min-line { fill: none; stroke: #ff7185; stroke-width: 2.3; stroke-linejoin: round; stroke-linecap: round; }
+.manual-tp-min-optimum { pointer-events: none; }
+.manual-tp-min-optimum line { stroke: #f5c451; stroke-width: 1.2; stroke-dasharray: 4 4; opacity: .82; }
+.manual-tp-min-optimum circle { fill: #f5c451; stroke: #fff1b8; stroke-width: 1.5; }
+.manual-tp-min-optimum text { fill: #f5c451; font: 800 9px 'DM Mono', monospace; }
+.manual-tp-min-active { pointer-events: none; }
+.manual-tp-min-active line { stroke: #55e1a0; stroke-width: 1.3; stroke-dasharray: 3 3; }
+.manual-tp-min-handle-hit { fill: transparent; pointer-events: all; cursor: ew-resize; }
+.manual-tp-min-handle { fill: #55e1a0; stroke: #e7fff3; stroke-width: 2; pointer-events: all; cursor: ew-resize; }
+.manual-tp-min-handle:hover { r: 9px; }
+.manual-tp-min-tooltip { position: absolute; z-index: 5; display: grid; gap: .25rem; min-width: 210px; padding: .5rem .6rem; border: 1px solid #ff7185; border-radius: 7px; background: rgba(7, 16, 23, .97); box-shadow: 0 8px 22px rgba(0, 0, 0, .48); color: #b8c9d5; font: 500 .55rem 'DM Mono', monospace; pointer-events: none; }
+.manual-tp-min-tooltip > strong { color: #ff9ca9; font-size: .68rem; }
+.manual-tp-min-tooltip span { display: flex; justify-content: space-between; gap: .7rem; }
+.manual-tp-min-tooltip b { color: #f0f5f8; font-weight: 800; text-align: right; }
+.manual-tp-min-legend { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem 1rem; padding: .15rem .25rem 0; color: #9aafbe; font: 500 .52rem 'DM Mono', monospace; }
+.manual-tp-min-legend span { display: inline-flex; align-items: center; gap: .3rem; }
+.manual-tp-min-legend i { display: inline-block; width: 12px; height: 3px; border-radius: 3px; }
+.manual-tp-min-legend-curve { background: #ff7185; }
+.manual-tp-min-legend-optimum { background: #f5c451; }
+.manual-tp-min-legend-active { background: #55e1a0; }
+.manual-tp-min-legend small { margin-left: auto; color: #738699; }
 .manual-tracker-control-card > header { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin: 0 0 .45rem; color: #c4b5fd; font: 800 .6rem 'DM Mono', monospace; letter-spacing: .08em; }
 .manual-tracker-control-card > header small { color: #8090a4; font: 500 .52rem 'DM Mono', monospace; }
 .manual-tracker-control-grid { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: .4rem; }
@@ -649,4 +682,4 @@
 @media (max-width: 1050px) { .manual-tracker-control-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }.manual-tracker-summary-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 650px) { .manual-mode-indicator { flex-basis: 20px; width: 20px; height: 20px; }.manual-scanner-chips { flex: 1 1 100%; max-width: 100%; order: 5; }.manual-scanner-chip { min-height: 28px; }.pwa-mobile-header:has(.manual-scanner-chips) { height: auto; min-height: 58px; flex-wrap: wrap; justify-content: flex-start; }.pwa-mobile-header .manual-scanner-chips { flex: 1 1 100%; max-width: 100%; }.manual-tracker-control-card { padding: .45rem; }.manual-tracker-control-card > header { align-items: flex-start; flex-direction: column; }.manual-tracker-control-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .3rem; }.manual-tracker-summary-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .3rem; }.manual-tracker-summary-row .manual-control-result,.manual-tracker-summary-row .manual-control-forward-sum,.manual-tracker-summary-row .manual-control-forward-max,.manual-tracker-summary-row .manual-control-back-max { grid-column: span 2; }.manual-control-tile { padding: .3rem; }.manual-control-result { grid-column: span 3; }.manual-control-tile > small { font-size: .43rem; }.manual-control-tile > em { font-size: .45rem; }.manual-tracker-table-heading { align-items: flex-start; flex-direction: column; } }
 @media (max-width: 650px) { .manual-balance-panel { padding: .5rem; }.manual-balance-panel > header { align-items: flex-start; flex-direction: column; }.manual-balance-panel > header small { text-align: left; }.manual-balance-equity-chart { height: 185px; }.manual-balance-equity-legend small { flex-basis: 100%; margin-left: 0; } }
-@media (max-width: 650px) { .manual-tp-max-panel { padding: .5rem; }.manual-tp-max-panel > header { align-items: flex-start; flex-direction: column; }.manual-tp-max-panel > header small { text-align: left; }.manual-tp-max-chart { height: 185px; }.manual-tp-max-legend small { flex-basis: 100%; margin-left: 0; } }
+@media (max-width: 650px) { .manual-tp-max-panel, .manual-tp-min-panel { padding: .5rem; }.manual-tp-max-panel > header, .manual-tp-min-panel > header { align-items: flex-start; flex-direction: column; }.manual-tp-max-panel > header small, .manual-tp-min-panel > header small { text-align: left; }.manual-tp-max-chart, .manual-tp-min-chart { height: 185px; }.manual-tp-max-legend small, .manual-tp-min-legend small { flex-basis: 100%; margin-left: 0; } }
