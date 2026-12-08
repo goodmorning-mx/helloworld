@@ -333,26 +333,57 @@ const ManualBalanceEquityChart = memo(function ManualBalanceEquityChart({ operat
   </div>;
 });
 
+type ManualScanTpCurveOption = { symbol: string; curve: ManualTpEquityPoint[]; startTime: number; cutTime: number };
+
 function ManualMaxBalanceTpChart({
   curve,
   symbol,
   currentTarget,
   onTargetCommit,
+  scanCurves,
+  initialScanSymbol,
 }: {
   curve: ManualTpEquityPoint[];
   symbol: string;
   currentTarget: number;
   onTargetCommit: (targetPercent: number) => void;
+  scanCurves?: ManualScanTpCurveOption[];
+  initialScanSymbol?: string;
 }) {
   const [dragTarget, setDragTarget] = useState<number | null>(null);
   const dragTargetRef = useRef<number | null>(null);
   const [hovered, setHovered] = useState<{ index: number; left: number; top: number } | null>(null);
+  const [scanSymbol, setScanSymbol] = useState(initialScanSymbol ?? '');
+  const isScanNavigator = scanCurves !== undefined;
+  useEffect(() => {
+    if (!scanCurves?.length) {
+      setScanSymbol('');
+      return;
+    }
+    if (!scanCurves.some(option => option.symbol === scanSymbol)) {
+      setScanSymbol(scanCurves.some(option => option.symbol === initialScanSymbol) ? initialScanSymbol! : scanCurves[0].symbol);
+    }
+  }, [scanCurves, scanSymbol, initialScanSymbol]);
+  const scanCurveIndex = scanCurves?.findIndex(option => option.symbol === scanSymbol) ?? -1;
+  const selectedScanCurve = scanCurveIndex >= 0 ? scanCurves?.[scanCurveIndex] : null;
+  const chartSymbol = isScanNavigator ? selectedScanCurve?.symbol ?? 'SCAN' : symbol;
+  const chartCurve = isScanNavigator ? selectedScanCurve?.curve ?? [] : curve;
+  const displayTimeRange = selectedScanCurve
+    ? `${new Date(selectedScanCurve.startTime * 1000).toLocaleString('es-MX', { timeZone: 'America/Cancun', hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short' })} → ${new Date(selectedScanCurve.cutTime * 1000).toLocaleString('es-MX', { timeZone: 'America/Cancun', hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short' })}`
+    : null;
+  const stepScanCurve = (delta: number) => {
+    if (!scanCurves?.length) return;
+    const currentIndex = Math.max(0, scanCurveIndex);
+    const nextIndex = (currentIndex + delta + scanCurves.length) % scanCurves.length;
+    setScanSymbol(scanCurves[nextIndex].symbol);
+    setHovered(null);
+  };
   const width = 980;
   const height = 220;
   const padding = { top: 18, right: 24, bottom: 34, left: 72 };
   const plotWidth = width - padding.left - padding.right;
   const plotHeight = height - padding.top - padding.bottom;
-  const points = curve.filter(point => Number.isFinite(point.targetPercent) && Number.isFinite(point.maxBalance));
+  const points = chartCurve.filter(point => Number.isFinite(point.targetPercent) && Number.isFinite(point.maxBalance));
   const balances = points.map(point => point.maxBalance);
   const rawMin = Math.min(MANUAL_TRACKER_INITIAL_BALANCE_USDT, ...balances);
   const rawMax = Math.max(MANUAL_TRACKER_INITIAL_BALANCE_USDT, ...balances);
@@ -416,18 +447,19 @@ function ManualMaxBalanceTpChart({
     });
   };
   const finishDrag = (event: PointerEvent<SVGSVGElement>, cancelled = false) => {
+    const wasDragging = dragTargetRef.current != null;
     const target = cancelled ? null : targetAtPointer(event.clientX, event.currentTarget) ?? dragTargetRef.current;
     dragTargetRef.current = null;
     setDragTarget(null);
-    if (target != null) onTargetCommit(target);
+    if (wasDragging && target != null && !isScanNavigator) onTargetCommit(target);
   };
   const hoveredPoint = hovered ? points[hovered.index] : null;
   const gridRows = 3;
 
-  return <section className="manual-tp-max-panel" aria-label={`Curva de máximo balance por TP para ${symbol}`}>
-    <header><div><span>TRACKER MANUAL · BACK · {symbol}</span><strong>MÁXIMO BALANCE ALCANZADO POR TP</strong></div><small>PASO 0.05% · BASE 100 USDT · {points.length} TP</small></header>
+  return <section className={`manual-tp-max-panel ${isScanNavigator ? 'manual-tp-scan-navigator' : ''}`} aria-label={isScanNavigator ? 'Curvas de máximo balance por TP de todos los símbolos escaneados' : `Curva de máximo balance por TP para ${chartSymbol}`}>
+    <header><div><span>{isScanNavigator ? 'SCAN TP · BACK · CURVAS POR SÍMBOLO' : `TRACKER MANUAL · BACK · ${chartSymbol}`}</span><strong>MÁXIMO BALANCE ALCANZADO POR TP</strong></div>{isScanNavigator ? <div className="manual-tp-scan-navigation"><button type="button" aria-label="Curva del símbolo anterior" title="Símbolo anterior" disabled={!scanCurves?.length} onClick={() => stepScanCurve(-1)}>‹</button><b>{selectedScanCurve?.symbol ?? 'SIN CURVAS'}</b><button type="button" aria-label="Curva del siguiente símbolo" title="Símbolo siguiente" disabled={!scanCurves?.length} onClick={() => stepScanCurve(1)}>›</button><small>{scanCurves?.length ? `${scanCurveIndex + 1}/${scanCurves.length}` : '0/0'}</small></div> : <small>PASO 0.05% · BASE 100 USDT · {points.length} TP</small>}</header>
     {points.length ? <div className="manual-tp-max-chart-wrap">
-      <svg className="manual-tp-max-chart" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label={`Máximo balance compuesto en cada TP para ${symbol}`} onPointerMove={movePointer} onPointerUp={event => finishDrag(event)} onPointerCancel={event => finishDrag(event, true)} onPointerLeave={() => { if (dragTargetRef.current == null) setHovered(null); }}>
+      <svg className="manual-tp-max-chart" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label={`Máximo balance compuesto en cada TP para ${chartSymbol}`} onPointerMove={movePointer} onPointerUp={event => finishDrag(event)} onPointerCancel={event => finishDrag(event, true)} onPointerLeave={() => { if (dragTargetRef.current == null) setHovered(null); }}>
         {Array.from({ length: gridRows + 1 }, (_, row) => {
           const fraction = row / gridRows;
           const y = padding.top + fraction * plotHeight;
@@ -437,7 +469,7 @@ function ManualMaxBalanceTpChart({
         <line x1={padding.left} y1={yForBalance(MANUAL_TRACKER_INITIAL_BALANCE_USDT)} x2={width - padding.right} y2={yForBalance(MANUAL_TRACKER_INITIAL_BALANCE_USDT)} className="manual-tp-max-base-guide" />
         <polyline points={curvePoints} className="manual-tp-max-line" />
         {maximumPoint && <g className="manual-tp-max-optimum"><line x1={xForTarget(maximumPoint.targetPercent)} y1={padding.top} x2={xForTarget(maximumPoint.targetPercent)} y2={height - padding.bottom} /><circle cx={xForTarget(maximumPoint.targetPercent)} cy={yForBalance(maximumPoint.maxBalance)} r="5" /><text x={Math.min(width - 104, Math.max(padding.left, xForTarget(maximumPoint.targetPercent) + 8))} y={padding.top + 11}>PICO {maximumPoint.targetPercent.toFixed(2)}%</text></g>}
-        {activePoint && <g className="manual-tp-max-active"><line x1={xForTarget(activeTarget)} y1={padding.top} x2={xForTarget(activeTarget)} y2={height - padding.bottom} /><circle cx={xForTarget(activeTarget)} cy={yForBalance(activePoint.maxBalance)} r="12" className="manual-tp-max-handle-hit" /><circle cx={xForTarget(activeTarget)} cy={yForBalance(activePoint.maxBalance)} r="7" className="manual-tp-max-handle" onPointerDown={beginDrag} onPointerEnter={() => setHovered(null)}><title>Arrastra para seleccionar TP; al soltar se actualiza el Tracker Back</title></circle></g>}
+        {!isScanNavigator && activePoint && <g className="manual-tp-max-active"><line x1={xForTarget(activeTarget)} y1={padding.top} x2={xForTarget(activeTarget)} y2={height - padding.bottom} /><circle cx={xForTarget(activeTarget)} cy={yForBalance(activePoint.maxBalance)} r="12" className="manual-tp-max-handle-hit" /><circle cx={xForTarget(activeTarget)} cy={yForBalance(activePoint.maxBalance)} r="7" className="manual-tp-max-handle" onPointerDown={beginDrag} onPointerEnter={() => setHovered(null)}><title>Arrastra para seleccionar TP; al soltar se actualiza el Tracker Back</title></circle></g>}
         {Array.from({ length: 5 }, (_, index) => {
           const target = index === 0 ? MANUAL_TRACKER_TP_STEP_PERCENT : index * 5;
           return <text key={`tp-max-x-${target}`} x={xForTarget(target)} y={height - 9} textAnchor={index === 0 ? 'start' : index === 4 ? 'end' : 'middle'} className="manual-tp-max-axis-label">{target.toFixed(index === 0 ? 2 : 0)}%</text>;
@@ -445,8 +477,8 @@ function ManualMaxBalanceTpChart({
         <text x="13" y={padding.top + plotHeight / 2} textAnchor="middle" transform={`rotate(-90 13 ${padding.top + plotHeight / 2})`} className="manual-tp-max-axis-title">MÁXIMO BALANCE · USDT</text>
       </svg>
       {hoveredPoint && <div className="manual-tp-max-tooltip" style={{ left: hovered?.left, top: hovered?.top }} role="status"><strong>TP {hoveredPoint.targetPercent.toFixed(2)}%</strong><span>Balance máximo <b>{hoveredPoint.maxBalance.toFixed(4)} USDT</b></span><span>Balance final <b>{hoveredPoint.equity.toFixed(4)} USDT</b></span><span>{hoveredPoint.operations} ops · {hoveredPoint.wins}W / {hoveredPoint.losses}L</span></div>}
-      <div className="manual-tp-max-legend"><span><i className="manual-tp-max-legend-curve" /> Máximo balance compuesto</span><span><i className="manual-tp-max-legend-optimum" /> TP pico {maximumPoint?.targetPercent.toFixed(2) ?? '—'}%</span><span><i className="manual-tp-max-legend-active" /> TP actual {activeTarget.toFixed(2)}% · arrastra</span><small>Solo {symbol} · misma ventana Back</small></div>
-    </div> : <p className="manual-balance-message">Preparando la curva de máximo balance de {symbol}.</p>}
+      <div className="manual-tp-max-legend"><span><i className="manual-tp-max-legend-curve" /> Máximo balance compuesto</span><span><i className="manual-tp-max-legend-optimum" /> TP pico {maximumPoint?.targetPercent.toFixed(2) ?? '—'}%</span>{!isScanNavigator && <span><i className="manual-tp-max-legend-active" /> TP actual {activeTarget.toFixed(2)}% · arrastra</span>}<small>{isScanNavigator ? `${chartSymbol} · Back ${displayTimeRange ?? ''} · scan guardado` : `Solo ${chartSymbol} · misma ventana Back`}</small></div>
+    </div> : <p className="manual-balance-message">{isScanNavigator ? 'El Scan TP todavía no tiene curvas guardadas. Ejecuta SCAN TP · BACK + FWD.' : `Preparando la curva de máximo balance de ${chartSymbol}.`}</p>}
   </section>;
 }
 
@@ -5809,6 +5841,12 @@ function Workspace() {
       && hasMaxBalanceTpCurve(selectedManualCombinedScan.calibrationTpEquityCurve)
       ? selectedManualCombinedScan.calibrationTpEquityCurve
       : [];
+  const manualScanMaxBalanceTpCurves = useMemo<ManualScanTpCurveOption[]>(() => activeMarketSymbols.flatMap(candidate => {
+    const result = manualCombinedScanResultsBySymbol[candidate.symbol];
+    return result && hasMaxBalanceTpCurve(result.calibrationTpEquityCurve)
+      ? [{ symbol: candidate.symbol, curve: result.calibrationTpEquityCurve, startTime: result.startTime, cutTime: result.cutTime }]
+      : [];
+  }), [activeMarketSymbols, manualCombinedScanResultsBySymbol]);
   const calculatedManualMaxBalanceTarget = useMemo(() => manualMaxBalanceTpCurve.filter(point => point.operations > 0).reduce<ManualTpEquityPoint | null>((best, point) =>
     !best || point.maxBalance > best.maxBalance || (point.maxBalance === best.maxBalance && point.equity > best.equity) ? point : best,
   null), [manualMaxBalanceTpCurve]);
@@ -5822,6 +5860,9 @@ function Workspace() {
     : null;
   const manualMinBalanceTpPanel = showManualTracker && broker === 'binance' && symbolHistoryReady
     ? <ManualMinBalanceTpChart curve={manualMaxBalanceTpCurve} symbol={symbol} currentTarget={manualTrackerTargetPercent} onTargetCommit={commitManualTrackerCurveTarget} />
+    : null;
+  const manualScanMaxBalanceTpPanel = showManualTracker && broker === 'binance' && symbolHistoryReady
+    ? <ManualMaxBalanceTpChart curve={[]} symbol={symbol} currentTarget={manualTrackerTargetPercent} onTargetCommit={commitManualTrackerCurveTarget} scanCurves={manualScanMaxBalanceTpCurves} initialScanSymbol={symbol} />
     : null;
   const manualTrackerControlCard = showManualTracker ? <section className="manual-tracker-control-card" aria-label={`Parámetros y resultado del Tracker Manual para ${symbol}`}>
     <header><span>TRACKER MANUAL · {symbol}</span><small>BACK {formatManualStudyDuration(manualForwardBackHours)} · FORWARD {formatManualStudyDuration(manualForwardEvaluationHours)} · INICIAL 100 USDT</small></header>
@@ -5895,12 +5936,12 @@ function Workspace() {
   const chartsRow = <div className="charts-row"><section ref={overviewStage} className={`secondary-chart ${tool ? 'drawing-mode' : ''}`} onPointerDownCapture={event => startDrawing(event, 'context')} onPointerMoveCapture={updateDrawing} onPointerUpCapture={event => finishDrawingAndCapture(event, 'context')} onPointerCancelCapture={() => { setDrawingStart(null); setDrawingEnd(null); setMoveStart(null); panStartRef.current = null; setResizeStart(null); setLassoStart(null); setLassoEnd(null); }}><div className="chart-panel-label">{interval.toUpperCase()} · CONTEXTO · {symbol}</div><div className="chart-viewport-snapshot" aria-label="Snapshot del viewport de contexto">X {overviewViewportSnapshot.bars} · Futuro {overviewViewportSnapshot.futureBars} · Y− {overviewViewportSnapshot.yBelow}% · Y+ {overviewViewportSnapshot.yAbove}%</div><div ref={overviewChartContainer} className="overview-chart" />{renderOhlcOverlay(overviewOhlcHover)}<svg className="overview-overlay" viewBox={`0 0 ${overviewSize.width} ${overviewSize.height}`} preserveAspectRatio="none" aria-hidden="true">{renderOverviewSessions()}{renderOverviewInterestMarkers()}{renderPriceLineHitAreas('context')}{[...drawings, ...productionDrawings, ...trackerLayerDrawings].map((drawing, index) => (!drawing.paper || !drawing.closed || drawing.id === visibleClosedId) && (!drawing.paper || !drawing.symbol || drawing.symbol === symbol) && (drawing.chart === 'context' || drawing.paper) ? renderDrawing(drawing, index, 'context') : null)}{tool && tool !== 'pan' && drawingStart && drawingEnd && drawingCanvas === 'context' && renderDrawing({ type: tool, chart: 'context', start: drawingStart, end: drawingEnd }, 'preview', 'context')}{lassoStart && lassoEnd && drawingCanvas === 'context' && <rect x={Math.min(lassoStart.x, lassoEnd.x)} y={Math.min(lassoStart.y, lassoEnd.y)} width={Math.abs(lassoStart.x - lassoEnd.x)} height={Math.abs(lassoStart.y - lassoEnd.y)} className="selection-lasso" />}</svg></section><section className="primary-chart"><div className="chart-panel-label">{entryInterval.toUpperCase()} · AJUSTE DE ENTRADA</div>{chartStageView}</section></div>;
 
   const desktopManualTrackerChartLayout = showManualTracker
-    ? <div className="manual-tracker-chart-layout">{manualTrackerControlCard}{manualForwardCutResultCard}{chartsRow}{manualBalancePanel}{manualMaxBalanceTpPanel}{manualMinBalanceTpPanel}</div>
+    ? <div className="manual-tracker-chart-layout">{manualTrackerControlCard}{manualForwardCutResultCard}{chartsRow}{manualBalancePanel}{manualMaxBalanceTpPanel}{manualMinBalanceTpPanel}{manualScanMaxBalanceTpPanel}</div>
     : chartsRow;
 
   return mobilePwa ? <main className="trading-shell pwa-shell">
     <header className="pwa-mobile-header"><div><span className="pwa-brand">helloworld</span><span className="pwa-market">{broker.toUpperCase()} · {entryInterval.toUpperCase()} ENTRADA · {interval.toUpperCase()} CONTEXTO</span></div><select className="pwa-symbol-select" value={broker} onChange={event => { const next = event.target.value as 'binance' | 'ctrader'; setBroker(next); setSymbol(next === 'ctrader' ? 'AUDUSD' : 'BTCUSDT'); }} aria-label="Broker"><option value="binance">Binance</option><option value="ctrader">cTrader</option></select><select className="pwa-symbol-select" value={symbol} onChange={event => setSymbol(event.target.value)} aria-label="Símbolo">{selectableSymbols.map(option => <option key={option}>{option}</option>)}</select>{manualTrackerStatusBar}{profileButton}{deploymentVersionBadge}</header>
-    {manualTrackerControlCard}{manualForwardCutResultCard}<section className="pwa-chart-wrap">{chartStageView}</section>{manualBalancePanel}{manualMaxBalanceTpPanel}{manualMinBalanceTpPanel}{scannerResultsTable}{normalTrackerGroup}{positionsTable}{paperStatsPanel}{labStudyPanel}{showBalancesPanel && <BalanceSummary paperBalance={paperEquity} revision={profileRevision} />}{showBinanceAccountPanel && <BinanceAccountPanel revision={profileRevision} />}{showCTraderAccountPanel && <CTraderAccountPanel revision={profileRevision} />}{tradingAgent}
+    {manualTrackerControlCard}{manualForwardCutResultCard}<section className="pwa-chart-wrap">{chartStageView}</section>{manualBalancePanel}{manualMaxBalanceTpPanel}{manualMinBalanceTpPanel}{manualScanMaxBalanceTpPanel}{scannerResultsTable}{normalTrackerGroup}{positionsTable}{paperStatsPanel}{labStudyPanel}{showBalancesPanel && <BalanceSummary paperBalance={paperEquity} revision={profileRevision} />}{showBinanceAccountPanel && <BinanceAccountPanel revision={profileRevision} />}{showCTraderAccountPanel && <CTraderAccountPanel revision={profileRevision} />}{tradingAgent}
     <nav className="pwa-bottom-nav" aria-label="Controles PWA"><button onClick={() => setTool(null)} className={!tool ? 'pwa-nav-active' : ''}>↖<span>Seleccionar</span></button><button onClick={() => setMobileSheet('indicators')} className={showSessions ? 'pwa-nav-active' : ''}>◉<span>Indicadores</span></button><button onClick={() => setShowHeikinAshi(value => !value)} className={showHeikinAshi ? 'pwa-nav-active' : ''}>HA<span>Heikin Ashi</span></button><button onClick={() => setMobileSheet('tools')} className={tool ? 'pwa-nav-active' : ''}>⌁<span>Herramientas</span></button><button onClick={() => void auth.logout()}>⇥<span>Salir</span></button></nav>
     {mobileSheet === 'indicators' && <MobileSheet title="Indicadores" onClose={() => setMobileSheet(null)}><button className={`mobile-option ${showSessions ? 'option-active' : ''}`} onClick={() => setShowSessions(value => !value)}><span><b>Sesiones de mercado</b><small>Tokyo, Londres, Nueva York y Sydney</small></span><i>{showSessions ? '✓' : ''}</i></button><button className={`mobile-option ${showTracker ? 'option-active' : ''}`} onClick={() => toggleTrackerMode('normal')}><span><b>Tracker automático</b><small>Indicador, scanner, validación retrospectiva y worker</small></span><i>{showTracker ? '✓' : ''}</i></button><button className={`mobile-option ${showManualTracker ? 'option-active' : ''}`} onClick={() => toggleTrackerMode('manual')}><span><b>Tracker Manual</b><small>Simulación separada · N {manualTrackerEffectivePeriod} · TP {manualTrackerTargetPercent.toFixed(2)}%</small></span><i>{showManualTracker ? '✓' : ''}</i></button><button className={`mobile-option ${showMaeMfeStudy ? 'option-active' : ''}`} onClick={() => setShowMaeMfeStudy(value => !value)}><span><b>Estudio MAE · MFE</b><small>Lab, tablas, gráficas y asistente</small></span><i>{showMaeMfeStudy ? '✓' : ''}</i></button><button className={`mobile-option ${showBalancesPanel ? 'option-active' : ''}`} onClick={() => setShowBalancesPanel(value => !value)}><span><b>Balances</b><small>Resumen de cuentas</small></span><i>{showBalancesPanel ? '✓' : ''}</i></button><button className={`mobile-option ${showBinanceAccountPanel ? 'option-active' : ''}`} onClick={() => setShowBinanceAccountPanel(value => !value)}><span><b>Binance · cuenta</b><small>Balance, posiciones y stream</small></span><i>{showBinanceAccountPanel ? '✓' : ''}</i></button><button className={`mobile-option ${showCTraderAccountPanel ? 'option-active' : ''}`} onClick={() => setShowCTraderAccountPanel(value => !value)}><span><b>cTrader · cuenta</b><small>Balance y posiciones</small></span><i>{showCTraderAccountPanel ? '✓' : ''}</i></button><label className="mobile-field">Intervalo<select value={interval} onChange={event => setInterval(event.target.value as typeof interval)}>{(['1s', '1m', '3m', '5m', '15m'] as const).map(value => <option key={value}>{value}</option>)}</select></label><label className="mobile-field">Zona horaria<select value={timezone} onChange={event => setTimezone(event.target.value)}>{TIMEZONES.map(([label, value]) => <option key={value} value={value}>{label}</option>)}</select></label></MobileSheet>}
     {mobileSheet === 'tools' && <MobileSheet title="Herramientas" onClose={() => setMobileSheet(null)}><div className="mobile-tool-grid"><button className={!tool ? 'option-active' : ''} onClick={() => { setTool(null); setMobileSheet(null); }}>↖<span>Seleccionar</span></button>{toolOptions.map(([key, icon, label]) => <button key={key} className={tool === key ? 'option-active' : ''} onClick={() => { chooseTool(key); setMobileSheet(null); }}>{icon}<span>{label}</span></button>)}<button onClick={() => { setDrawings(current => current.filter(drawing => drawing.paper)); activePositionIndexRef.current = null; setActivePositionIndex(null); }}>×<span>Borrar dibujos</span></button></div></MobileSheet>}
