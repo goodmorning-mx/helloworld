@@ -497,11 +497,17 @@
 .manual-tp-heatmap-panel > header span { color: #67d9ec; font: 600 .5rem 'DM Mono', monospace; letter-spacing: .1em; }
 .manual-tp-heatmap-panel > header strong { color: #e8edf5; font: 800 .72rem 'DM Mono', monospace; }
 .manual-tp-heatmap-panel > header small { color: #8ab4bb; font: 600 .53rem 'DM Mono', monospace; text-align: right; }
+.manual-tp-heatmap-band-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .8rem; padding: .35rem .45rem; border-left: 2px solid #ffd05a; background: rgba(255, 208, 90, .07); }
+.manual-tp-heatmap-band-summary strong { color: #ffda72; font: 800 .62rem 'DM Mono', monospace; }
+.manual-tp-heatmap-band-summary span { color: #aebdca; font: 500 .52rem 'DM Mono', monospace; }
 .manual-tp-heatmap-scroll { position: relative; min-width: 0; overflow-x: auto; }
 .manual-tp-heatmap-chart { display: block; width: 100%; min-width: 1080px; touch-action: pan-x pan-y; }
 .manual-tp-heatmap-gridline { stroke: #52707c; stroke-width: .65; stroke-dasharray: 2 3; opacity: .65; }
 .manual-tp-heatmap-axis-label { fill: #8fa9b6; font: 600 10px 'DM Mono', monospace; }
 .manual-tp-heatmap-symbol { fill: #dbe8ef; font: 700 9px 'DM Mono', monospace; }
+.manual-tp-heatmap-peak-band rect { fill: rgba(255, 208, 90, .12); }
+.manual-tp-heatmap-peak-band line { stroke: #ffd05a; stroke-width: 1.6; stroke-dasharray: 5 3; }
+.manual-tp-heatmap-peak-band text { fill: #ffe08b; font: 800 8px 'DM Mono', monospace; paint-order: stroke; stroke: #10171d; stroke-width: 2.5px; stroke-linejoin: round; }
 .manual-tp-heatmap-tooltip { position: absolute; z-index: 6; display: grid; gap: .25rem; min-width: 218px; padding: .5rem .6rem; border: 1px solid #54dbee; border-radius: 7px; background: rgba(7, 16, 23, .97); box-shadow: 0 8px 22px rgba(0, 0, 0, .48); color: #b8c9d5; font: 500 .55rem 'DM Mono', monospace; pointer-events: none; }
 .manual-tp-heatmap-tooltip > strong { color: #6ce5f4; font-size: .68rem; }
 .manual-tp-heatmap-tooltip span { display: flex; justify-content: space-between; gap: .7rem; }
@@ -513,6 +519,7 @@
 .manual-tp-heatmap-gain { background: #12cd87; }
 .manual-tp-heatmap-empty { background: #202b34; }
 .manual-tp-heatmap-no-data { background: #15212a; border: 1px solid #3b4a56; }
+.manual-tp-heatmap-band-key { background: rgba(255, 208, 90, .32); border: 1px solid #ffd05a; }
 .manual-tp-heatmap-legend small { margin-left: auto; color: #738699; }
 .manual-tp-scan-curves-panel { min-width: 0; margin: .65rem 0 .9rem; padding: .65rem .8rem; border: 1px solid #31566b; border-radius: 9px; background: linear-gradient(115deg, #10171d, #0e171d 58%, #111c23); }
 .manual-tp-scan-curves-panel > header { display: flex; align-items: center; justify-content: space-between; gap: .7rem; margin-bottom: .55rem; }

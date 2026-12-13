@@ -1,0 +1,53 @@
+import { MANUAL_TRACKER_INITIAL_BALANCE_USDT, type ManualTpEquityPoint } from './manualTrackerEngine.ts';
+
+export type ManualTpPeakDistributionRow = { symbol: string; curve: ManualTpEquityPoint[] };
+export type ManualTpPeakBand = {
+  fromPercent: number;
+  toPercent: number;
+  includedSymbols: number;
+  profitableSymbols: number;
+  scannedSymbols: number;
+};
+
+const DEFAULT_COVERAGE = 0.8;
+
+function perSymbolProfitablePeak(curve: ManualTpEquityPoint[]): number | null {
+  const candidates = curve.filter(point => point.operations > 0 && Number.isFinite(point.maxBalance));
+  if (!candidates.length) return null;
+  const peakBalance = Math.max(...candidates.map(point => point.maxBalance));
+  if (peakBalance <= MANUAL_TRACKER_INITIAL_BALANCE_USDT) return null;
+  const peakTargets = candidates
+    .filter(point => Math.abs(point.maxBalance - peakBalance) <= 1e-8)
+    .map(point => point.targetPercent)
+    .filter(Number.isFinite)
+    .sort((left, right) => left - right);
+  if (!peakTargets.length) return null;
+  const middle = Math.floor(peakTargets.length / 2);
+  return peakTargets.length % 2
+    ? peakTargets[middle]
+    : (peakTargets[middle - 1] + peakTargets[middle]) / 2;
+}
+
+/** Central empirical range containing at least `coverage` of profitable per-symbol TP peaks. */
+export function findManualTpPeakBand(
+  rows: ManualTpPeakDistributionRow[],
+  coverage = DEFAULT_COVERAGE,
+): ManualTpPeakBand | null {
+  const profitablePeaks = rows
+    .map(row => perSymbolProfitablePeak(row.curve))
+    .filter((target): target is number => target != null)
+    .sort((left, right) => left - right);
+  if (!profitablePeaks.length) return null;
+
+  const boundedCoverage = Math.max(0, Math.min(1, coverage));
+  const discardEachSide = Math.floor(((1 - boundedCoverage) * profitablePeaks.length) / 2 + 1e-9);
+  const fromIndex = discardEachSide;
+  const toIndex = profitablePeaks.length - discardEachSide - 1;
+  return {
+    fromPercent: profitablePeaks[fromIndex],
+    toPercent: profitablePeaks[toIndex],
+    includedSymbols: toIndex - fromIndex + 1,
+    profitableSymbols: profitablePeaks.length,
+    scannedSymbols: rows.length,
+  };
+}
