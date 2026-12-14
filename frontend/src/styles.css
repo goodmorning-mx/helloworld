@@ -543,6 +543,8 @@
 .manual-tp-pareto-chart { display: block; width: 100%; min-width: 500px; }
 .manual-tp-pareto-gridline { stroke: #344750; stroke-width: .7; stroke-dasharray: 2 3; }
 .manual-tp-pareto-threshold { stroke: #f2ce70; stroke-width: 1.2; stroke-dasharray: 4 3; }
+.manual-tp-pareto-profit-threshold line { stroke: #ff8a65; stroke-width: 1.5; stroke-dasharray: 5 3; }
+.manual-tp-pareto-profit-threshold text { fill: #ff9c7d; font: 800 8px 'DM Mono', monospace; paint-order: stroke; stroke: #10171d; stroke-width: 2.5px; stroke-linejoin: round; }
 .manual-tp-pareto-axis-label { fill: #839aa8; font: 600 8px 'DM Mono', monospace; }
 .manual-tp-pareto-symbol { fill: #bdcbd4; font: 600 7px 'DM Mono', monospace; }
 .manual-tp-pareto-cumulative { fill: none; stroke: #53e6f3; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }

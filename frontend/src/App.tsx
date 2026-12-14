@@ -363,7 +363,8 @@ function ManualScanTpPareto({ rows, initialTp }: { rows: ManualScanTpHeatmapRow[
   const plotWidth = width - padding.left - padding.right;
   const plotHeight = height - padding.top - padding.bottom;
   const gains = pareto?.symbols ?? [];
-  const maxGain = Math.max(1, ...gains.map(item => item.gain));
+  const maxGain = Math.max(20, ...gains.map(item => item.gain));
+  const symbolsAt120 = gains.filter(item => item.gain >= 20).length;
   const xAt = (index: number) => padding.left + (index + .5) * plotWidth / Math.max(1, gains.length);
   const yGain = (gain: number) => padding.top + plotHeight * (1 - gain / maxGain);
   const yCumulative = (percent: number) => padding.top + plotHeight * (1 - percent / 100);
@@ -381,6 +382,7 @@ function ManualScanTpPareto({ rows, initialTp }: { rows: ManualScanTpHeatmapRow[
       <div className="manual-tp-pareto-summary">
         <strong>80% DE GANANCIA · {pareto.cutoffIndex + 1}/{pareto.symbols.length} símbolos</strong>
         <span>Hasta {pareto.cutoffSymbol} · {pareto.coveredPercent.toFixed(1)}% ({pareto.coveredGain.toFixed(2)} USDT) de {pareto.totalGain.toFixed(2)} USDT</span>
+        <span>{symbolsAt120}/{pareto.symbols.length} símbolos alcanzaron ≥120 USDT (ganancia ≥20 USDT)</span>
       </div>
       <div className="manual-tp-pareto-scroll"><svg className="manual-tp-pareto-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Pareto de ${pareto.symbols.length} símbolos para TP ${targetPercent.toFixed(2)}%`}>
         <text x={padding.left} y={12} textAnchor="start" className="manual-tp-pareto-axis-label">GANANCIA USDT</text>
@@ -401,6 +403,11 @@ function ManualScanTpPareto({ rows, initialTp }: { rows: ManualScanTpHeatmapRow[
             <text x={xAt(index)} y={height - padding.bottom + 13} textAnchor="end" transform={`rotate(-52 ${xAt(index)} ${height - padding.bottom + 13})`} className="manual-tp-pareto-symbol">{item.symbol}</text>
           </g>;
         })}
+        <g className="manual-tp-pareto-profit-threshold">
+          <line x1={padding.left} y1={yGain(20)} x2={width - padding.right} y2={yGain(20)} />
+          <text x={width - padding.right - 4} y={yGain(20) - 5} textAnchor="end">+20 USDT · 120 TOTAL</text>
+          <title>Umbral de ganancia: 20 USDT por símbolo, equivalente a 120 USDT de balance desde la base de 100 USDT.</title>
+        </g>
         <path d={path} className="manual-tp-pareto-cumulative" />
         {pareto.symbols.map((item, index) => <circle key={`pareto-dot-${item.symbol}`} cx={xAt(index)} cy={yCumulative(item.cumulativePercent)} r="2.4" className="manual-tp-pareto-dot"><title>{`${item.symbol}: ${item.cumulativePercent.toFixed(1)}% acumulado`}</title></circle>)}
       </svg></div>
