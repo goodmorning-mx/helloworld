@@ -20,7 +20,7 @@ import {
   trackerOperationsFromScanner,
 } from './manualTrackerEngine';
 import { analyzeManualTrackerInWorker, simulateManualTrackerInWorker } from './manualTrackerWorkerClient';
-import { findManualTpAggregateBalancePeak, findManualTpPeakBand } from './manualTpPeakDistribution';
+import { calculateManualTpPareto, findManualTpAggregateBalancePeak, findManualTpPeakBand } from './manualTpPeakDistribution';
 import { MANUAL_TRACKER_INITIAL_BALANCE_USDT } from './manualTrackerEngine';
 import type {
   ManualScanArtifact,
@@ -353,9 +353,65 @@ function manualTpHeatmapColor(point: ManualTpEquityPoint | undefined) {
   return `rgb(${from.map((value, index) => Math.round(value + (to[index] - value) * strength)).join(' ')})`;
 }
 
+function ManualScanTpPareto({ rows, initialTp }: { rows: ManualScanTpHeatmapRow[]; initialTp: number | null }) {
+  const [selectedTp, setSelectedTp] = useState<number | null>(null);
+  const targetPercent = selectedTp ?? initialTp ?? MANUAL_TRACKER_TP_STEP_PERCENT;
+  const pareto = useMemo(() => calculateManualTpPareto(rows, targetPercent), [rows, targetPercent]);
+  const width = 650;
+  const height = 345;
+  const padding = { top: 22, right: 34, bottom: 105, left: 48 };
+  const plotWidth = width - padding.left - padding.right;
+  const plotHeight = height - padding.top - padding.bottom;
+  const gains = pareto?.symbols ?? [];
+  const maxGain = Math.max(1, ...gains.map(item => item.gain));
+  const xAt = (index: number) => padding.left + (index + .5) * plotWidth / Math.max(1, gains.length);
+  const yGain = (gain: number) => padding.top + plotHeight * (1 - gain / maxGain);
+  const yCumulative = (percent: number) => padding.top + plotHeight * (1 - percent / 100);
+  const path = gains.map((item, index) => `${index ? 'L' : 'M'} ${xAt(index)} ${yCumulative(item.cumulativePercent)}`).join(' ');
+  const tpOptions = useMemo(() => [...new Set(rows.flatMap(row => row.curve.map(point => Number(point.targetPercent.toFixed(2)))))]
+    .sort((left, right) => left - right), [rows]);
+
+  return <section className="manual-tp-pareto-panel" aria-label="Pareto de ganancias por símbolo para TP fijo">
+    <header><div><span>SCAN TP · BACK · TP FIJO</span><strong>PARETO DE GANANCIAS POR SÍMBOLO</strong></div>
+      <label>TP <select value={targetPercent} onChange={event => setSelectedTp(Number(event.target.value))} aria-label="Elegir TP fijo para Pareto">
+        {tpOptions.map(target => <option key={target} value={target}>{target.toFixed(2)}%</option>)}
+      </select></label>
+    </header>
+    {pareto ? <>
+      <div className="manual-tp-pareto-summary">
+        <strong>80% DE GANANCIA · {pareto.cutoffIndex + 1}/{pareto.symbols.length} símbolos</strong>
+        <span>Hasta {pareto.cutoffSymbol} · {pareto.coveredPercent.toFixed(1)}% ({pareto.coveredGain.toFixed(2)} USDT) de {pareto.totalGain.toFixed(2)} USDT</span>
+      </div>
+      <div className="manual-tp-pareto-scroll"><svg className="manual-tp-pareto-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Pareto de ${pareto.symbols.length} símbolos para TP ${targetPercent.toFixed(2)}%`}>
+        <text x={padding.left} y={12} textAnchor="start" className="manual-tp-pareto-axis-label">GANANCIA USDT</text>
+        <text x={width - padding.right} y={12} textAnchor="end" className="manual-tp-pareto-axis-label">% ACUMULADO</text>
+        {[0, 25, 50, 75, 80, 100].map(percent => <g key={percent}>
+          <line x1={padding.left} y1={yCumulative(percent)} x2={width - padding.right} y2={yCumulative(percent)} className={percent === 80 ? 'manual-tp-pareto-threshold' : 'manual-tp-pareto-gridline'} />
+          <text x={padding.left - 7} y={yCumulative(percent) + 3} textAnchor="end" className="manual-tp-pareto-axis-label">{(maxGain * percent / 100).toFixed(0)}</text>
+          {(percent === 0 || percent === 50 || percent === 80 || percent === 100) && <text x={width - padding.right + 5} y={yCumulative(percent) + 3} textAnchor="start" className="manual-tp-pareto-axis-label">{percent}%</text>}
+        </g>)}
+        {pareto.symbols.map((item, index) => {
+          const barWidth = Math.max(2, plotWidth / gains.length * .72);
+          const x = xAt(index) - barWidth / 2;
+          const y = yGain(item.gain);
+          return <g key={item.symbol}>
+            <rect x={x} y={y} width={barWidth} height={padding.top + plotHeight - y} rx="1" fill={index <= pareto.cutoffIndex ? '#e9ba57' : '#4e8b91'}>
+              <title>{`${item.symbol}: ${item.gain.toFixed(2)} USDT · acumulado ${item.cumulativePercent.toFixed(1)}%`}</title>
+            </rect>
+            <text x={xAt(index)} y={height - padding.bottom + 13} textAnchor="end" transform={`rotate(-52 ${xAt(index)} ${height - padding.bottom + 13})`} className="manual-tp-pareto-symbol">{item.symbol}</text>
+          </g>;
+        })}
+        <path d={path} className="manual-tp-pareto-cumulative" />
+        {pareto.symbols.map((item, index) => <circle key={`pareto-dot-${item.symbol}`} cx={xAt(index)} cy={yCumulative(item.cumulativePercent)} r="2.4" className="manual-tp-pareto-dot"><title>{`${item.symbol}: ${item.cumulativePercent.toFixed(1)}% acumulado`}</title></circle>)}
+      </svg></div>
+    </> : <p className="manual-balance-message">No hay ganancias máximas positivas para este TP.</p>}
+    <small className="manual-tp-pareto-footnote">Ganancia por símbolo = maxBalance − 100 USDT. Se ordenan solo aportes positivos; la línea muestra su porcentaje acumulado.</small>
+  </section>;
+}
+
 function ManualScanTpHeatmap({ rows }: { rows: ManualScanTpHeatmapRow[] }) {
   const [hovered, setHovered] = useState<{ row: number; point: ManualTpEquityPoint | null; targetPercent: number; left: number; top: number } | null>(null);
-  const width = Math.max(1120, MANUAL_SCAN_TP_CANDIDATE_COUNT * 3 + 138);
+  const width = Math.max(700, MANUAL_SCAN_TP_CANDIDATE_COUNT * 1.55 + 138);
   const rowHeight = MANUAL_SCAN_TP_HEATMAP_ROW_HEIGHT;
   const padding = MANUAL_SCAN_TP_HEATMAP_PADDING;
   const plotWidth = width - padding.left - padding.right;
@@ -414,6 +470,7 @@ function ManualScanTpHeatmap({ rows }: { rows: ManualScanTpHeatmapRow[] }) {
     <header><div><span>SCAN TP · BACK · TODOS LOS SÍMBOLOS</span><strong>MAPA DE RANGOS · MÁXIMO BALANCE POR TP</strong></div><small>{rows.length} símbolos · {MANUAL_SCAN_TP_CANDIDATE_COUNT} TP por símbolo · base 100 USDT</small></header>
     {peakBand && <div className="manual-tp-heatmap-band-summary"><strong>RANGO COMÚN DE PICOS TP · {peakBand.fromPercent.toFixed(2)}%–{peakBand.toPercent.toFixed(2)}%</strong><span>{peakBand.includedSymbols}/{peakBand.profitableSymbols} símbolos con pico positivo incluidos · {peakBand.profitableSymbols}/{peakBand.scannedSymbols} símbolos con pico sobre 100 USDT</span></div>}
     {aggregatePeak && <div className="manual-tp-heatmap-aggregate-summary"><strong>MEJOR SUMA DE MAX BALANCE · TP {aggregatePeak.targetPercent.toFixed(2)}% · {aggregatePeak.sumMaxBalance.toFixed(4)} USDT</strong><span>{aggregatePeak.includedSymbols} símbolos incluidos · {aggregatePeak.activeSymbols} con operaciones · la línea marca este TP</span></div>}
+    <div className="manual-tp-heatmap-grid"><div className="manual-tp-heatmap-column">
     {rows.length > 0 && hasScanCurves ? <div className="manual-tp-heatmap-scroll">
       <svg className="manual-tp-heatmap-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Máximo balance de cada TP para ${rows.length} símbolos escaneados`} onPointerMove={handlePointerMove} onPointerLeave={() => setHovered(null)}>
         {tickMarks}{heatmapRows}
@@ -432,6 +489,7 @@ function ManualScanTpHeatmap({ rows }: { rows: ManualScanTpHeatmapRow[] }) {
       {hovered && <div className="manual-tp-heatmap-tooltip" style={{ left: hovered.left, top: hovered.top }} role="status"><strong>{rows[hovered.row].symbol} · TP {hovered.targetPercent.toFixed(2)}%</strong>{hovered.point ? <><span>Balance máximo <b>{hovered.point.maxBalance.toFixed(4)} USDT</b></span><span>Balance final <b>{hovered.point.equity.toFixed(4)} USDT</b></span><span>{hovered.point.operations} ops · {hovered.point.wins}W / {hovered.point.losses}L</span></> : <span>Este TP no tiene resultado guardado.</span>}</div>}
     </div> : <p className="manual-balance-message">Ejecuta Scan TP Back + Forward para llenar las curvas por símbolo.</p>}
     <div className="manual-tp-heatmap-legend"><span><i className="manual-tp-heatmap-loss" /> Balance máximo ≤100 USDT</span><span><i className="manual-tp-heatmap-gain" /> Balance máximo &gt;100 USDT</span><span><i className="manual-tp-heatmap-empty" /> Sin operaciones</span><span><i className="manual-tp-heatmap-no-data" /> Sin datos</span><span><i className="manual-tp-heatmap-band-key" /> Rango central de picos</span><span><i className="manual-tp-heatmap-aggregate-key" /> Mayor suma de maxBalance</span><small>La suma agrega el máximo balance por símbolo en cada TP; identifica el mejor punto de esta muestra Back y no garantiza resultados futuros.</small></div>
+    </div><ManualScanTpPareto rows={rows} initialTp={aggregatePeak?.targetPercent ?? null} /></div>
   </section>;
 }
 

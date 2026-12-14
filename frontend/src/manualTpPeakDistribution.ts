@@ -14,6 +14,59 @@ export type ManualTpAggregateBalancePeak = {
   includedSymbols: number;
   activeSymbols: number;
 };
+export type ManualTpParetoSymbol = { symbol: string; gain: number; cumulativePercent: number };
+export type ManualTpPareto = {
+  targetPercent: number;
+  totalGain: number;
+  symbols: ManualTpParetoSymbol[];
+  cutoffIndex: number;
+  cutoffSymbol: string;
+  coveredGain: number;
+  coveredPercent: number;
+};
+
+/** Positive per-symbol max-balance gains, sorted for a Pareto chart at one fixed TP. */
+export function calculateManualTpPareto(
+  rows: ManualTpPeakDistributionRow[],
+  targetPercent: number,
+  coverage = DEFAULT_COVERAGE,
+): ManualTpPareto | null {
+  const target = Number(targetPercent.toFixed(2));
+  const gains = rows.flatMap(row => {
+    const point = row.curve.find(item => Number(item.targetPercent.toFixed(2)) === target);
+    if (!point || point.operations <= 0 || !Number.isFinite(point.maxBalance)) return [];
+    const gain = point.maxBalance - MANUAL_TRACKER_INITIAL_BALANCE_USDT;
+    return gain > 0 ? [{ symbol: row.symbol, gain }] : [];
+  }).sort((left, right) => right.gain - left.gain || left.symbol.localeCompare(right.symbol));
+  const totalGain = gains.reduce((sum, item) => sum + item.gain, 0);
+  if (!gains.length || totalGain <= 0) return null;
+
+  const boundedCoverage = Math.max(0, Math.min(1, coverage));
+  let cumulativeGain = 0;
+  let cutoffIndex = gains.length - 1;
+  for (let index = 0; index < gains.length; index += 1) {
+    cumulativeGain += gains[index].gain;
+    if (cumulativeGain / totalGain >= boundedCoverage) {
+      cutoffIndex = index;
+      break;
+    }
+  }
+  cumulativeGain = 0;
+  const symbols = gains.map(item => {
+    cumulativeGain += item.gain;
+    return { ...item, cumulativePercent: cumulativeGain / totalGain * 100 };
+  });
+  const coveredGain = symbols[cutoffIndex].gain + symbols.slice(0, cutoffIndex).reduce((sum, item) => sum + item.gain, 0);
+  return {
+    targetPercent: target,
+    totalGain,
+    symbols,
+    cutoffIndex,
+    cutoffSymbol: symbols[cutoffIndex].symbol,
+    coveredGain,
+    coveredPercent: coveredGain / totalGain * 100,
+  };
+}
 
 /** TP whose per-symbol maximum balances have the greatest combined value. */
 export function findManualTpAggregateBalancePeak(
