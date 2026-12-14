@@ -8,6 +8,42 @@ export type ManualTpPeakBand = {
   profitableSymbols: number;
   scannedSymbols: number;
 };
+export type ManualTpAggregateBalancePeak = {
+  targetPercent: number;
+  sumMaxBalance: number;
+  includedSymbols: number;
+  activeSymbols: number;
+};
+
+/** TP whose per-symbol maximum balances have the greatest combined value. */
+export function findManualTpAggregateBalancePeak(
+  rows: ManualTpPeakDistributionRow[],
+): ManualTpAggregateBalancePeak | null {
+  const totals = new Map<number, ManualTpAggregateBalancePeak>();
+  for (const row of rows) {
+    const seen = new Set<number>();
+    for (const point of row.curve) {
+      if (!Number.isFinite(point.targetPercent) || !Number.isFinite(point.maxBalance)) continue;
+      const targetPercent = Number(point.targetPercent.toFixed(2));
+      if (seen.has(targetPercent)) continue;
+      seen.add(targetPercent);
+      const total = totals.get(targetPercent) ?? {
+        targetPercent,
+        sumMaxBalance: 0,
+        includedSymbols: 0,
+        activeSymbols: 0,
+      };
+      total.sumMaxBalance += point.maxBalance;
+      total.includedSymbols += 1;
+      if (point.operations > 0) total.activeSymbols += 1;
+      totals.set(targetPercent, total);
+    }
+  }
+
+  return [...totals.values()]
+    .filter(total => total.activeSymbols > 0)
+    .sort((left, right) => right.sumMaxBalance - left.sumMaxBalance || left.targetPercent - right.targetPercent)[0] ?? null;
+}
 
 const DEFAULT_COVERAGE = 0.8;
 

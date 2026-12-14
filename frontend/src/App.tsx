@@ -20,7 +20,7 @@ import {
   trackerOperationsFromScanner,
 } from './manualTrackerEngine';
 import { analyzeManualTrackerInWorker, simulateManualTrackerInWorker } from './manualTrackerWorkerClient';
-import { findManualTpPeakBand } from './manualTpPeakDistribution';
+import { findManualTpAggregateBalancePeak, findManualTpPeakBand } from './manualTpPeakDistribution';
 import { MANUAL_TRACKER_INITIAL_BALANCE_USDT } from './manualTrackerEngine';
 import type {
   ManualScanArtifact,
@@ -361,6 +361,7 @@ function ManualScanTpHeatmap({ rows }: { rows: ManualScanTpHeatmapRow[] }) {
   const plotWidth = width - padding.left - padding.right;
   const height = padding.top + Math.max(1, rows.length) * rowHeight + padding.bottom;
   const peakBand = useMemo(() => findManualTpPeakBand(rows), [rows]);
+  const aggregatePeak = useMemo(() => findManualTpAggregateBalancePeak(rows), [rows]);
   const xForTarget = (target: number) => padding.left + ((target - MANUAL_TRACKER_TP_STEP_PERCENT) / (20 - MANUAL_TRACKER_TP_STEP_PERCENT)) * plotWidth;
   const rowPoints = useMemo(() => rows.map(row => {
     const points = new Map<number, ManualTpEquityPoint>();
@@ -412,6 +413,7 @@ function ManualScanTpHeatmap({ rows }: { rows: ManualScanTpHeatmapRow[] }) {
   return <section className="manual-tp-heatmap-panel" aria-label="Mapa de calor de máximo balance por TP y símbolo del Scan Manual">
     <header><div><span>SCAN TP · BACK · TODOS LOS SÍMBOLOS</span><strong>MAPA DE RANGOS · MÁXIMO BALANCE POR TP</strong></div><small>{rows.length} símbolos · {MANUAL_SCAN_TP_CANDIDATE_COUNT} TP por símbolo · base 100 USDT</small></header>
     {peakBand && <div className="manual-tp-heatmap-band-summary"><strong>RANGO COMÚN DE PICOS TP · {peakBand.fromPercent.toFixed(2)}%–{peakBand.toPercent.toFixed(2)}%</strong><span>{peakBand.includedSymbols}/{peakBand.profitableSymbols} símbolos con pico positivo incluidos · {peakBand.profitableSymbols}/{peakBand.scannedSymbols} símbolos con pico sobre 100 USDT</span></div>}
+    {aggregatePeak && <div className="manual-tp-heatmap-aggregate-summary"><strong>MEJOR SUMA DE MAX BALANCE · TP {aggregatePeak.targetPercent.toFixed(2)}% · {aggregatePeak.sumMaxBalance.toFixed(4)} USDT</strong><span>{aggregatePeak.includedSymbols} símbolos incluidos · {aggregatePeak.activeSymbols} con operaciones · la línea marca este TP</span></div>}
     {rows.length > 0 && hasScanCurves ? <div className="manual-tp-heatmap-scroll">
       <svg className="manual-tp-heatmap-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Máximo balance de cada TP para ${rows.length} símbolos escaneados`} onPointerMove={handlePointerMove} onPointerLeave={() => setHovered(null)}>
         {tickMarks}{heatmapRows}
@@ -421,10 +423,15 @@ function ManualScanTpHeatmap({ rows }: { rows: ManualScanTpHeatmapRow[] }) {
           <line x1={xForTarget(peakBand.toPercent)} y1={padding.top - 3} x2={xForTarget(peakBand.toPercent)} y2={padding.top + rows.length * rowHeight} />
           <text x={(xForTarget(peakBand.fromPercent) + xForTarget(peakBand.toPercent)) / 2} y={padding.top - 7} textAnchor="middle">PICOS CENTRALES</text>
         </g>}
+        {aggregatePeak && <g className="manual-tp-heatmap-aggregate-peak" pointerEvents="none">
+          <title>{`Mayor suma de máximo balance: TP ${aggregatePeak.targetPercent.toFixed(2)}%, ${aggregatePeak.sumMaxBalance.toFixed(4)} USDT`}</title>
+          <line x1={xForTarget(aggregatePeak.targetPercent)} y1={padding.top - 3} x2={xForTarget(aggregatePeak.targetPercent)} y2={padding.top + rows.length * rowHeight} />
+          <text x={xForTarget(aggregatePeak.targetPercent) + 4} y={padding.top + 10} textAnchor="start">SUMA MÁX.</text>
+        </g>}
       </svg>
       {hovered && <div className="manual-tp-heatmap-tooltip" style={{ left: hovered.left, top: hovered.top }} role="status"><strong>{rows[hovered.row].symbol} · TP {hovered.targetPercent.toFixed(2)}%</strong>{hovered.point ? <><span>Balance máximo <b>{hovered.point.maxBalance.toFixed(4)} USDT</b></span><span>Balance final <b>{hovered.point.equity.toFixed(4)} USDT</b></span><span>{hovered.point.operations} ops · {hovered.point.wins}W / {hovered.point.losses}L</span></> : <span>Este TP no tiene resultado guardado.</span>}</div>}
     </div> : <p className="manual-balance-message">Ejecuta Scan TP Back + Forward para llenar las curvas por símbolo.</p>}
-    <div className="manual-tp-heatmap-legend"><span><i className="manual-tp-heatmap-loss" /> Balance máximo ≤100 USDT</span><span><i className="manual-tp-heatmap-gain" /> Balance máximo &gt;100 USDT</span><span><i className="manual-tp-heatmap-empty" /> Sin operaciones</span><span><i className="manual-tp-heatmap-no-data" /> Sin datos</span><span><i className="manual-tp-heatmap-band-key" /> Rango central de picos</span><small>La franja usa el 80% central de los TP pico por símbolo con balance máximo &gt;100 USDT; describe esta muestra Back y no es una garantía de TP óptimo.</small></div>
+    <div className="manual-tp-heatmap-legend"><span><i className="manual-tp-heatmap-loss" /> Balance máximo ≤100 USDT</span><span><i className="manual-tp-heatmap-gain" /> Balance máximo &gt;100 USDT</span><span><i className="manual-tp-heatmap-empty" /> Sin operaciones</span><span><i className="manual-tp-heatmap-no-data" /> Sin datos</span><span><i className="manual-tp-heatmap-band-key" /> Rango central de picos</span><span><i className="manual-tp-heatmap-aggregate-key" /> Mayor suma de maxBalance</span><small>La suma agrega el máximo balance por símbolo en cada TP; identifica el mejor punto de esta muestra Back y no garantiza resultados futuros.</small></div>
   </section>;
 }
 
