@@ -1,4 +1,4 @@
-import { MANUAL_TRACKER_INITIAL_BALANCE_USDT, type ManualTpEquityPoint } from './manualTrackerEngine.ts';
+import { MANUAL_TRACKER_INITIAL_BALANCE_USDT, type ManualTpEquityPoint, type TrackerVirtualOperation } from './manualTrackerEngine.ts';
 
 export type ManualTpPeakDistributionRow = { symbol: string; curve: ManualTpEquityPoint[] };
 export type ManualTpPeakBand = {
@@ -7,6 +7,18 @@ export type ManualTpPeakBand = {
   includedSymbols: number;
   profitableSymbols: number;
   scannedSymbols: number;
+};
+export type ManualTpPeakDurationRow = ManualTpPeakDistributionRow & {
+  optimizedTargetPercent: number | null;
+  operations: Array<Pick<TrackerVirtualOperation, 'closed' | 'start' | 'end'>>;
+};
+export type ManualTpPeakDurationDistribution = {
+  symbol: string;
+  targetPercent: number;
+  durationsMinutes: number[];
+  medianMinutes: number;
+  lowerQuartileMinutes: number;
+  upperQuartileMinutes: number;
 };
 export type ManualTpAggregateBalancePeak = {
   targetPercent: number;
@@ -99,6 +111,42 @@ export function findManualTpAggregateBalancePeak(
 }
 
 const DEFAULT_COVERAGE = 0.8;
+
+function quantile(sortedValues: number[], probability: number) {
+  if (sortedValues.length === 1) return sortedValues[0];
+  const position = (sortedValues.length - 1) * probability;
+  const lowerIndex = Math.floor(position);
+  const upperIndex = Math.ceil(position);
+  const fraction = position - lowerIndex;
+  return sortedValues[lowerIndex] + (sortedValues[upperIndex] - sortedValues[lowerIndex]) * fraction;
+}
+
+/** Durations of closed operations at each symbol's max-balance TP peak. */
+export function calculateManualTpPeakDurationDistributions(
+  rows: ManualTpPeakDurationRow[],
+): ManualTpPeakDurationDistribution[] {
+  return rows.flatMap(row => {
+    if (row.optimizedTargetPercent == null) return [];
+    const bestPoint = row.curve.filter(point => point.operations > 0 && Number.isFinite(point.maxBalance)).reduce<ManualTpEquityPoint | null>((best, point) =>
+      !best || point.maxBalance > best.maxBalance || (point.maxBalance === best.maxBalance && point.equity > best.equity) ? point : best,
+    null);
+    if (!bestPoint || bestPoint.maxBalance <= MANUAL_TRACKER_INITIAL_BALANCE_USDT
+      || Number(bestPoint.targetPercent.toFixed(2)) !== Number(row.optimizedTargetPercent.toFixed(2))) return [];
+    const durationsMinutes = row.operations
+      .filter(operation => operation.closed && Number.isFinite(operation.start.time) && Number.isFinite(operation.end.time) && operation.end.time >= operation.start.time)
+      .map(operation => (operation.end.time - operation.start.time) / 60)
+      .sort((left, right) => left - right);
+    if (!durationsMinutes.length) return [];
+    return [{
+      symbol: row.symbol,
+      targetPercent: bestPoint.targetPercent,
+      durationsMinutes,
+      medianMinutes: quantile(durationsMinutes, 0.5),
+      lowerQuartileMinutes: quantile(durationsMinutes, 0.25),
+      upperQuartileMinutes: quantile(durationsMinutes, 0.75),
+    }];
+  }).sort((left, right) => left.targetPercent - right.targetPercent || left.symbol.localeCompare(right.symbol));
+}
 
 function perSymbolProfitablePeak(curve: ManualTpEquityPoint[]): number | null {
   const candidates = curve.filter(point => point.operations > 0 && Number.isFinite(point.maxBalance));

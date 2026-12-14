@@ -20,7 +20,7 @@ import {
   trackerOperationsFromScanner,
 } from './manualTrackerEngine';
 import { analyzeManualTrackerInWorker, simulateManualTrackerInWorker } from './manualTrackerWorkerClient';
-import { calculateManualTpPareto, findManualTpAggregateBalancePeak, findManualTpPeakBand } from './manualTpPeakDistribution';
+import { calculateManualTpPareto, calculateManualTpPeakDurationDistributions, findManualTpAggregateBalancePeak, findManualTpPeakBand, type ManualTpPeakDurationRow } from './manualTpPeakDistribution';
 import { MANUAL_TRACKER_INITIAL_BALANCE_USDT } from './manualTrackerEngine';
 import type {
   ManualScanArtifact,
@@ -336,7 +336,7 @@ const ManualBalanceEquityChart = memo(function ManualBalanceEquityChart({ operat
 
 type ManualScanTpCurveOption = { symbol: string; curve: ManualTpEquityPoint[]; startTime: number; cutTime: number };
 
-type ManualScanTpHeatmapRow = { symbol: string; curve: ManualTpEquityPoint[] };
+type ManualScanTpHeatmapRow = ManualTpPeakDurationRow;
 
 const MANUAL_SCAN_TP_CANDIDATE_COUNT = Math.round(20 / MANUAL_TRACKER_TP_STEP_PERCENT);
 const MANUAL_SCAN_TP_HEATMAP_PADDING = { top: 20, right: 20, bottom: 38, left: 118 };
@@ -406,6 +406,70 @@ function ManualScanTpPareto({ rows, initialTp }: { rows: ManualScanTpHeatmapRow[
       </svg></div>
     </> : <p className="manual-balance-message">No hay ganancias máximas positivas para este TP.</p>}
     <small className="manual-tp-pareto-footnote">Ganancia por símbolo = maxBalance − 100 USDT. Se ordenan solo aportes positivos; la línea muestra su porcentaje acumulado.</small>
+  </section>;
+}
+
+function ManualScanTpPeakDurationChart({ rows }: { rows: ManualScanTpHeatmapRow[] }) {
+  const distributions = useMemo(() => calculateManualTpPeakDurationDistributions(rows), [rows]);
+  const durations = distributions.flatMap(row => row.durationsMinutes).sort((left, right) => left - right);
+  const quantile = (values: number[], probability: number) => {
+    if (values.length <= 1) return values[0] ?? 0;
+    const position = (values.length - 1) * probability;
+    const lower = Math.floor(position);
+    const upper = Math.ceil(position);
+    return values[lower] + (values[upper] - values[lower]) * (position - lower);
+  };
+  const maxDuration = Math.max(1, ...durations);
+  const axisMax = Math.max(5, Math.ceil(maxDuration / 5) * 5);
+  const width = Math.max(920, distributions.length * 64 + 100);
+  const height = 380;
+  const padding = { top: 28, right: 24, bottom: 82, left: 66 };
+  const plotWidth = width - padding.left - padding.right;
+  const plotHeight = height - padding.top - padding.bottom;
+  const groupWidth = plotWidth / Math.max(1, distributions.length);
+  const yForDuration = (minutes: number) => padding.top + (1 - minutes / axisMax) * plotHeight;
+  const overallMedian = quantile(durations, .5);
+  const overallP25 = quantile(durations, .25);
+  const overallP75 = quantile(durations, .75);
+
+  return <section className="manual-tp-duration-panel" aria-label="Duración de operaciones al TP pico de cada símbolo">
+    <header><div><span>SCAN TP · BACK · OPERACIONES DEL TP PICO</span><strong>DURACIÓN POR OPERACIÓN · PICO DE CADA SÍMBOLO</strong></div>
+      <small>{distributions.length} símbolos · {durations.length} ops · P25–P75 {overallP25.toFixed(1)}–{overallP75.toFixed(1)} min · mediana {overallMedian.toFixed(1)} min</small>
+    </header>
+    {distributions.length ? <>
+      <div className="manual-tp-duration-legend"><span><i className="manual-tp-duration-dot-key" /> Cada punto = una operación cerrada</span><span><i className="manual-tp-duration-range-key" /> Caja = P25–P75</span><span><i className="manual-tp-duration-median-key" /> Línea = mediana del símbolo</span><small>Los símbolos están ordenados por su TP que alcanzó el máximo balance Back.</small></div>
+      <div className="manual-tp-duration-scroll"><svg className="manual-tp-duration-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Duración en minutos de ${durations.length} operaciones para ${distributions.length} símbolos, usando el TP pico de cada uno`}>
+        <text x={padding.left} y={13} className="manual-tp-duration-axis-title">DURACIÓN · MINUTOS</text>
+        {[0, 1, 2, 3, 4].map(tick => {
+          const minutes = axisMax * tick / 4;
+          const y = yForDuration(minutes);
+          return <g key={`duration-grid-${tick}`}><line x1={padding.left} y1={y} x2={width - padding.right} y2={y} className="manual-tp-duration-gridline" /><text x={padding.left - 8} y={y + 3} textAnchor="end" className="manual-tp-duration-axis-label">{minutes.toFixed(minutes < 10 ? 1 : 0)}</text></g>;
+        })}
+        {distributions.map((item, itemIndex) => {
+          const centerX = padding.left + (itemIndex + .5) * groupWidth;
+          const pointJitter = Math.min(22, groupWidth * .36);
+          const boxWidth = Math.min(22, groupWidth * .4);
+          const lowerY = yForDuration(item.lowerQuartileMinutes);
+          const upperY = yForDuration(item.upperQuartileMinutes);
+          const medianY = yForDuration(item.medianMinutes);
+          return <g key={`duration-symbol-${item.symbol}`}>
+            <title>{`${item.symbol} · TP pico ${item.targetPercent.toFixed(2)}% · ${item.durationsMinutes.length} operaciones · P25 ${item.lowerQuartileMinutes.toFixed(1)} min · mediana ${item.medianMinutes.toFixed(1)} min · P75 ${item.upperQuartileMinutes.toFixed(1)} min`}</title>
+            {item.durationsMinutes.map((minutes, operationIndex) => {
+              const jitter = (((operationIndex * 37 + itemIndex * 17) % 101) / 100 - .5) * pointJitter;
+              return <circle key={`duration-op-${operationIndex}`} cx={centerX + jitter} cy={yForDuration(minutes)} r="2.2" className="manual-tp-duration-dot"><title>{`${item.symbol} · TP ${item.targetPercent.toFixed(2)}% · operación ${operationIndex + 1}/${item.durationsMinutes.length} · ${minutes.toFixed(1)} min`}</title></circle>;
+            })}
+            <line x1={centerX} y1={upperY} x2={centerX} y2={lowerY} className="manual-tp-duration-whisker" />
+            <line x1={centerX - 5} y1={upperY} x2={centerX + 5} y2={upperY} className="manual-tp-duration-whisker" />
+            <line x1={centerX - 5} y1={lowerY} x2={centerX + 5} y2={lowerY} className="manual-tp-duration-whisker" />
+            <rect x={centerX - boxWidth / 2} y={Math.min(upperY, lowerY)} width={boxWidth} height={Math.max(2, Math.abs(lowerY - upperY))} rx="2" className="manual-tp-duration-range" />
+            <line x1={centerX - boxWidth / 2 - 3} y1={medianY} x2={centerX + boxWidth / 2 + 3} y2={medianY} className="manual-tp-duration-median" />
+            <text x={centerX} y={height - padding.bottom + 18} textAnchor="middle" className="manual-tp-duration-symbol">{item.symbol}</text>
+            <text x={centerX} y={height - padding.bottom + 32} textAnchor="middle" className="manual-tp-duration-tp">TP {item.targetPercent.toFixed(2)}%</text>
+          </g>;
+        })}
+        <text x={padding.left + plotWidth / 2} y={height - 8} textAnchor="middle" className="manual-tp-duration-axis-title">SÍMBOLO · TP PICO DE MÁXIMO BALANCE</text>
+      </svg></div>
+    </> : <p className="manual-balance-message">No hay operaciones cerradas alineadas con el TP pico de las curvas del Scan TP Back. Vuelve a ejecutar el scan para prefabricar los datos.</p>}
   </section>;
 }
 
@@ -490,6 +554,7 @@ function ManualScanTpHeatmap({ rows }: { rows: ManualScanTpHeatmapRow[] }) {
     </div> : <p className="manual-balance-message">Ejecuta Scan TP Back + Forward para llenar las curvas por símbolo.</p>}
     <div className="manual-tp-heatmap-legend"><span><i className="manual-tp-heatmap-loss" /> Balance máximo ≤100 USDT</span><span><i className="manual-tp-heatmap-gain" /> Balance máximo &gt;100 USDT</span><span><i className="manual-tp-heatmap-empty" /> Sin operaciones</span><span><i className="manual-tp-heatmap-no-data" /> Sin datos</span><span><i className="manual-tp-heatmap-band-key" /> Rango central de picos</span><span><i className="manual-tp-heatmap-aggregate-key" /> Mayor suma de maxBalance</span><small>La suma agrega el máximo balance por símbolo en cada TP; identifica el mejor punto de esta muestra Back y no garantiza resultados futuros.</small></div>
     </div><ManualScanTpPareto rows={rows} initialTp={aggregatePeak?.targetPercent ?? null} /></div>
+    <ManualScanTpPeakDurationChart rows={rows} />
   </section>;
 }
 
@@ -6020,8 +6085,14 @@ function Workspace() {
       : [];
   }), [activeMarketSymbols, manualCombinedScanResultsBySymbol]);
   const manualScanTpHeatmapRows = useMemo<ManualScanTpHeatmapRow[]>(() => activeMarketSymbols.map(candidate => {
-    const curve = manualCombinedScanResultsBySymbol[candidate.symbol]?.calibrationTpEquityCurve;
-    return { symbol: candidate.symbol, curve: hasMaxBalanceTpCurve(curve) ? curve : [] };
+    const result = manualCombinedScanResultsBySymbol[candidate.symbol];
+    const curve = result?.calibrationTpEquityCurve;
+    return {
+      symbol: candidate.symbol,
+      curve: hasMaxBalanceTpCurve(curve) ? curve : [],
+      optimizedTargetPercent: result?.targetPercent ?? null,
+      operations: result?.calibrationOperationDetails ?? [],
+    };
   }), [activeMarketSymbols, manualCombinedScanResultsBySymbol]);
   const calculatedManualMaxBalanceTarget = useMemo(() => manualMaxBalanceTpCurve.filter(point => point.operations > 0).reduce<ManualTpEquityPoint | null>((best, point) =>
     !best || point.maxBalance > best.maxBalance || (point.maxBalance === best.maxBalance && point.equity > best.equity) ? point : best,

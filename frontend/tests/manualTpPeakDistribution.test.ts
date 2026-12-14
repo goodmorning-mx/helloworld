@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { findManualTpPeakBand } from '../src/manualTpPeakDistribution.ts';
+import { calculateManualTpPeakDurationDistributions, findManualTpPeakBand } from '../src/manualTpPeakDistribution.ts';
 import type { ManualTpEquityPoint } from '../src/manualTrackerEngine.ts';
 
 const curve = (peakTp: number, peakBalance = 180): ManualTpEquityPoint[] => [
@@ -55,4 +55,34 @@ test('TP peak band chooses the center TP of a flat per-symbol peak', () => {
   const band = findManualTpPeakBand([{ symbol: 'FLAT', curve: flatPeak }]);
   assert.equal(band?.fromPercent, 2.5);
   assert.equal(band?.toPercent, 2.5);
+});
+
+test('peak duration distribution uses every closed operation at the per-symbol max-balance TP', () => {
+  const result = calculateManualTpPeakDurationDistributions([{
+    symbol: 'ALPHA',
+    curve: [curve(1, 140)[0], curve(2.3, 210)[1], curve(5.5, 190)[1]],
+    optimizedTargetPercent: 2.3,
+    operations: [
+      { closed: true, start: { time: 1_800_000_000, price: 10 }, end: { time: 1_800_000_120, price: 11 } },
+      { closed: true, start: { time: 1_800_000_200, price: 10 }, end: { time: 1_800_000_500, price: 9 } },
+      { closed: false, start: { time: 1_800_000_600, price: 10 }, end: { time: 1_800_000_900, price: 11 } },
+    ],
+  }]);
+
+  assert.equal(result.length, 1);
+  assert.equal(result[0].targetPercent, 2.3);
+  assert.deepEqual(result[0].durationsMinutes, [2, 5]);
+  assert.equal(result[0].medianMinutes, 3.5);
+  assert.equal(result[0].lowerQuartileMinutes, 2.75);
+  assert.equal(result[0].upperQuartileMinutes, 4.25);
+});
+
+test('peak duration distribution omits operations from a TP that is not the max-balance peak', () => {
+  const result = calculateManualTpPeakDurationDistributions([{
+    symbol: 'BETA',
+    curve: [curve(1, 140)[0], curve(2.3, 210)[1]],
+    optimizedTargetPercent: 1,
+    operations: [{ closed: true, start: { time: 1_800_000_000, price: 10 }, end: { time: 1_800_000_060, price: 11 } }],
+  }]);
+  assert.deepEqual(result, []);
 });
