@@ -1,4 +1,4 @@
-import { calculateTrackerCloseReason, calculateTrackerLevels, calculateTrackerSignal } from './indicators.ts';
+import { calculateSslChannel, calculateTrackerCloseReason, calculateTrackerLevels, calculateTrackerSignal } from './indicators.ts';
 import { tradingCosts } from './tradingCosts.ts';
 import type { MarketBar } from './marketData.ts';
 
@@ -14,7 +14,7 @@ export type TrackerVirtualOperation = {
   stop: { time: number; price: number };
   target: { time: number; price: number };
   closed: boolean;
-  closeReason?: 'TP' | 'SL';
+  closeReason?: 'TP' | 'SL' | 'SECONDARY_RETURN';
   status: 'OPEN' | 'CLOSED - WIN' | 'CLOSED - FAILED';
   rawStatus?: 'CLOSED - WIN' | 'CLOSED - FAILED';
   limited?: boolean;
@@ -181,6 +181,46 @@ export function trackerOperationsFromScanner(records: TrackerScannerOperation[],
 }
 export type TrackerLossLimitSummary = { limit: number; winsKept: number; lossesLimited: number; winCoverage: number; lossCoverage: number; targetDistance: number };
 
+export type SecondaryReturnEvent = { time: number; price: number; comparisonTime: number; comparisonPrice: number; side: 'long' | 'short' };
+
+export function calculateSecondaryReturnEvents(
+  bars: Array<{ time: number; open: number; high: number; low: number; close: number }>,
+  period: number,
+  sslPeriod: number,
+): Array<SecondaryReturnEvent | null> {
+  const lookback = Math.max(1, Math.min(100, Math.round(period)));
+  const ssl = calculateSslChannel(bars, sslPeriod);
+  return bars.map((bar, index) => {
+    if (index < lookback || ssl.regimeAge[index] <= 0 || !(bar.close > 0)) return null;
+    let priorBodyMax = Number.NEGATIVE_INFINITY;
+    let priorBodyMin = Number.POSITIVE_INFINITY;
+    let priorBodyMaxIndex = -1;
+    let priorBodyMinIndex = -1;
+    for (let previous = index - lookback; previous < index; previous += 1) {
+      const previousBar = bars[previous];
+      const bodyMax = Math.max(previousBar.open, previousBar.close);
+      const bodyMin = Math.min(previousBar.open, previousBar.close);
+      if (bodyMax >= priorBodyMax) {
+        priorBodyMax = bodyMax;
+        priorBodyMaxIndex = previous;
+      }
+      if (bodyMin <= priorBodyMin) {
+        priorBodyMin = bodyMin;
+        priorBodyMinIndex = previous;
+      }
+    }
+    if (!ssl.bullish[index] && bar.close > priorBodyMax && priorBodyMaxIndex >= 0) {
+      const comparison = bars[priorBodyMaxIndex];
+      return { time: Number(bar.time), price: bar.close, comparisonTime: Number(comparison.time), comparisonPrice: priorBodyMax, side: 'long' };
+    }
+    if (ssl.bullish[index] && bar.close < priorBodyMin && priorBodyMinIndex >= 0) {
+      const comparison = bars[priorBodyMinIndex];
+      return { time: Number(bar.time), price: bar.close, comparisonTime: Number(comparison.time), comparisonPrice: priorBodyMin, side: 'short' };
+    }
+    return null;
+  });
+}
+
 export function findBestTrackerLossLimit(operations: TrackerVirtualOperation[], fixedStopPercent: number): TrackerLossLimitSummary {
   if (!operations.length) return { limit: 0, winsKept: 0, lossesLimited: 0, winCoverage: 0, lossCoverage: 0, targetDistance: 0 };
   // MINROE is leveraged ROE; convert the fixed price stop into the same unit
@@ -224,6 +264,7 @@ export function runTrackerVisualSimulation(
   startIndex = Math.max(1, Math.round(trackerPeriod)),
   lossLimitRoePercent?: number,
   precomputedSignals?: Array<ReturnType<typeof calculateTrackerSignal>>,
+  secondaryReturnEvents?: Array<SecondaryReturnEvent | null>,
 ): TrackerVirtualOperation[] {
   // In live mode the last candle can still be forming, so leave it out. During
   // replay every candle is historical/closed and must be evaluated immediately.
@@ -295,7 +336,8 @@ export function runTrackerVisualSimulation(
       // A TP is only a WIN after the close also reaches the opposite Tracker
       // side: LONG needs H1/H2, SHORT needs L1/L2.
       const reason = rawReason === 'TP' && (!signal || (openOperation.side === 'long' ? signal.side !== 'short' : signal.side !== 'long')) ? null : rawReason;
-      if (reason) {
+      const exitReason: 'TP' | 'SL' | 'SECONDARY_RETURN' | null = reason ?? (secondaryReturnEvents?.[index]?.side === openOperation.side ? 'SECONDARY_RETURN' : null);
+      if (exitReason) {
         // The operation is filled and closed at the completed candle close,
         // never at the projected intrabar SL/TP level.
         const exitPrice = bar.close;
@@ -306,14 +348,15 @@ export function runTrackerVisualSimulation(
           ? -(Math.abs(lossLimitRoePercent) / 100 / Math.max(1, leverage)) * openOperation.notional - fees
           : grossPnl - fees;
         balance = Math.max(0, balance + pnl);
-        const closedOperation = { ...openOperation, end: { time: Number(bar.time), price: exitPrice }, closed: true, closeReason: reason, status: reason === 'TP' ? 'CLOSED - WIN' as const : 'CLOSED - FAILED' as const, rawStatus: reason === 'TP' ? 'CLOSED - WIN' as const : 'CLOSED - FAILED' as const, limited, limitedStopRoePercent: limited ? Math.abs(lossLimitRoePercent) : undefined, pnl, fees, balanceAfter: balance, resultRoePercent: limited ? -Math.abs(lossLimitRoePercent) : closeRoe * Math.max(1, leverage) * 100, bodyAveragePercentAtClose: bodyAveragePercent(index), finalTargetPercent: Math.abs(closeRoe * 100), finalTargetRoePercent: Math.abs(closeRoe * Math.max(1, leverage) * 100) };
+        const isWin = exitReason === 'TP' || (exitReason === 'SECONDARY_RETURN' && pnl > 0);
+        const closedOperation = { ...openOperation, end: { time: Number(bar.time), price: exitPrice }, closed: true, closeReason: exitReason, status: isWin ? 'CLOSED - WIN' as const : 'CLOSED - FAILED' as const, rawStatus: isWin ? 'CLOSED - WIN' as const : 'CLOSED - FAILED' as const, limited, limitedStopRoePercent: limited ? Math.abs(lossLimitRoePercent) : undefined, pnl, fees, balanceAfter: balance, resultRoePercent: limited ? -Math.abs(lossLimitRoePercent) : closeRoe * Math.max(1, leverage) * 100, bodyAveragePercentAtClose: bodyAveragePercent(index), finalTargetPercent: Math.abs(closeRoe * 100), finalTargetRoePercent: Math.abs(closeRoe * Math.max(1, leverage) * 100) };
         operations.push(closedOperation);
         openOperation = null;
-        if (reason === 'TP') {
+        if (exitReason === 'TP') {
           // A WIN reverses immediately at this candle's closing price. The
           // next position is still virtual and remains the only open one.
           openOperation = createOperation(index, Number(bar.time), exitPrice, closedOperation.side === 'long' ? 'short' : 'long', closedOperation.level);
-        } else {
+        } else if (exitReason === 'SL') {
           // After a FAIL, evaluate this same closed candle with Tracker. The
           // replacement is not forced to be opposite; Tracker decides its side.
           const retrySignal = signal;

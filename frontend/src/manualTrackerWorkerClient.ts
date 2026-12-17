@@ -23,6 +23,9 @@ type SimulateRequest = {
   stopPercent: number;
   targetPercent: number;
   leverage: number;
+  secondaryReturnsEnabled?: boolean;
+  secondaryTrackerPeriod?: number;
+  sslPeriod?: number;
 };
 
 export type ManualTrackerWorkerRequest = AnalyzeRequest | SimulateRequest;
