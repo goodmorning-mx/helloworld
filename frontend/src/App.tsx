@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent, type ReactNode } from 'react';
 import { AuthGuard, AuthProvider, createAuthClient, useAuth, type AuthClient } from '@goodmorning/gm-auth';
 import { PwaRuntime } from '@goodmorning/gm-pwa';
-import { CandlestickSeries, createChart, type IPriceLine, type Time, type UTCTimestamp } from 'lightweight-charts';
+import { CandlestickSeries, createChart, type IPriceLine, type Logical, type Time, type UTCTimestamp } from 'lightweight-charts';
 import LabWindow, { type LabRecommendations } from './LabWindow';
 import { cacheAnalysis, cacheBars, preloadRecentBars, readCachedAnalysis, readCachedBars, requestRecentBars, type MarketBar } from './marketData';
 import { calculateDailyTimeWindow, calculateHeikinAshi, calculateHeikinAshiBar, calculateRsi, calculateSslChannel, calculateTrackerCloseReason, calculateTrackerLevels, calculateTrackerSignal, calculateWickExtensions, IncrementalIndicatorSeries } from './indicators';
@@ -9,6 +9,7 @@ import { tradingCosts, tradingCostRate } from './tradingCosts';
 import { MANUAL_SCAN_INITIAL_BACK_HOURS, resolveManualScanWindow, trailingManualScanWindow } from './manualScanWindow';
 import { sliceManualBacktestWindow } from './manualBacktestWindow';
 import { mergeTickBar, upsertLiveBar } from './liveBars';
+import { projectTimestampToLogicalIndex } from './chartTimeProjection';
 import { Profiling, type ProfilingSnapshot } from './profiling';
 import './styles.css';
 import {
@@ -2202,7 +2203,7 @@ function Workspace() {
   }, [replayState.active, replayState.running]);
   type ChartPoint = { time: UTCTimestamp; price: number };
   type ChartCanvas = 'entry' | 'context';
-  type Drawing = { id?: string; symbol?: string; type: 'line' | 'ruler' | 'long' | 'short' | 'zoom'; start: ChartPoint; end: ChartPoint; stop?: ChartPoint; limitedStop?: ChartPoint; limitedStopRoePercent?: number; target?: ChartPoint; chart?: ChartCanvas; paper?: boolean; real?: boolean; backtest?: boolean; trackerLive?: boolean; manualTracker?: boolean; forwardStudy?: boolean; calibrationStudy?: boolean; engineOwned?: boolean; closed?: boolean; limited?: boolean; closeReason?: 'TP' | 'SL' | 'SECONDARY_RETURN' | 'MANUAL'; status?: 'OPEN' | 'CLOSED - WIN' | 'CLOSED - FAILED'; riskPercent?: number; quantity?: number; notional?: number; margin?: number; pnl?: number; resultRoePercent?: number; leverage?: number; fees?: number; balanceAfter?: number; bodyAveragePercentAtOpen?: number; bodyAveragePercentAtClose?: number; averageCandleVolatilityPercent?: number; averageCandleVolatilityCount?: number; finalTargetPercent?: number; finalTargetRoePercent?: number; maxRoe?: TrackerExtremePoint; realMaxRoe?: TrackerExtremePoint; minRoe?: TrackerExtremePoint; realMinRoe?: TrackerExtremePoint };
+  type Drawing = { id?: string; symbol?: string; type: 'line' | 'ruler' | 'long' | 'short' | 'zoom'; start: ChartPoint; end: ChartPoint; stop?: ChartPoint; limitedStop?: ChartPoint; limitedStopRoePercent?: number; target?: ChartPoint; chart?: ChartCanvas; paper?: boolean; real?: boolean; backtest?: boolean; trackerLive?: boolean; manualTracker?: boolean; forwardStudy?: boolean; calibrationStudy?: boolean; contextMirror?: boolean; contextSourceIntervalSeconds?: number; engineOwned?: boolean; closed?: boolean; limited?: boolean; closeReason?: 'TP' | 'SL' | 'SECONDARY_RETURN' | 'MANUAL'; status?: 'OPEN' | 'CLOSED - WIN' | 'CLOSED - FAILED'; riskPercent?: number; quantity?: number; notional?: number; margin?: number; pnl?: number; resultRoePercent?: number; leverage?: number; fees?: number; balanceAfter?: number; bodyAveragePercentAtOpen?: number; bodyAveragePercentAtClose?: number; averageCandleVolatilityPercent?: number; averageCandleVolatilityCount?: number; finalTargetPercent?: number; finalTargetRoePercent?: number; maxRoe?: TrackerExtremePoint; realMaxRoe?: TrackerExtremePoint; minRoe?: TrackerExtremePoint; realMinRoe?: TrackerExtremePoint };
   const [drawings, setDrawings] = useState<Drawing[]>([]);
   const [chartEventRules, setChartEventRules] = useState<ChartEventRule[]>(() => {
     try {
@@ -3761,14 +3762,18 @@ function Workspace() {
     return { time: time as UTCTimestamp, price };
   }
 
-  function screenPoint(point: ChartPoint, canvas: ChartCanvas = 'entry') {
+  function screenPoint(point: ChartPoint, canvas: ChartCanvas = 'entry', sourceIntervalSeconds?: number) {
     const { chart, candles } = chartContext(canvas);
     if (!chart || !candles) return null;
     const bars = canvas === 'context' ? overviewBarsRef.current : candleBarsRef.current;
     let x = chart.timeScale().timeToCoordinate(point.time);
-    // A paper position is opened on the 1m stream but is also drawn on the
-    // 5m chart. Its live timestamp will often not exist as an exact 5m item;
-    // project it to the nearest loaded candle instead of dropping the drawing.
+    if (x === null && canvas === 'context' && sourceIntervalSeconds && overviewCandleDataRef.current.length > 0) {
+      const contextIntervalSeconds = interval === '1s' ? 60 : interval === '1m' ? 60 : interval === '3m' ? 180 : interval === '5m' ? 300 : 900;
+      const logicalIndex = projectTimestampToLogicalIndex(Number(point.time), overviewCandleDataRef.current, contextIntervalSeconds);
+      if (logicalIndex != null) x = chart.timeScale().logicalToCoordinate(logicalIndex as Logical);
+    }
+    // Paper positions without an explicit source interval snap to the nearest
+    // context candle. Tracker mirrors above preserve their exact minute offset.
     if (x === null && bars.length > 0) {
       const nearest = bars.reduce((best, bar) => Math.abs(Number(bar.time) - Number(point.time)) < Math.abs(Number(best.time) - Number(point.time)) ? bar : best, bars[0]);
       x = chart.timeScale().timeToCoordinate(nearest.time);
@@ -3837,6 +3842,7 @@ function Workspace() {
 
   function handleAt(point: { x: number; y: number }, canvas: ChartCanvas = 'entry') {
     for (let index = drawings.length - 1; index >= 0; index -= 1) {
+      if (drawings[index].contextMirror) continue;
       if (drawings[index].paper && drawings[index].closed) continue;
       if (drawings[index].backtest && !showTrackerExtremePoints) continue;
       if ((canvas === 'context' && drawings[index].chart !== 'context') || (canvas === 'entry' && drawings[index].chart === 'context')) continue;
@@ -4072,6 +4078,7 @@ function Workspace() {
   function drawingAt(point: { x: number; y: number }, canvas: ChartCanvas = 'entry') {
     for (let index = drawings.length - 1; index >= 0; index -= 1) {
       const drawing = drawings[index];
+      if (drawing.contextMirror) continue;
       if (drawing.paper) continue;
       if ((canvas === 'context' && drawing.chart !== 'context') || (canvas === 'entry' && drawing.chart === 'context')) continue;
       const start = screenPoint(drawing.start, canvas);
@@ -4779,14 +4786,14 @@ function Workspace() {
     if (productionOnly && drawing.paper && !drawing.real) return null;
     const { chart, candles } = chartContext(canvas);
     if (!chart || !candles) return null;
-    // Paper operations originate on the live 1m stream but are rendered on
-    // both charts. Reuse the same timestamp projection as the hit testing
-    // layer so a missing exact 5m timestamp cannot hide the whole position.
-    const start = screenPoint(drawing.start, canvas);
-    const end = screenPoint(drawing.end, canvas);
+    // Context Tracker mirrors project each 1m operation point between context
+    // candle coordinates, preserving sub-5m timing without another simulation.
+    const projectionInterval = drawing.contextMirror ? drawing.contextSourceIntervalSeconds : undefined;
+    const start = screenPoint(drawing.start, canvas, projectionInterval);
+    const end = screenPoint(drawing.end, canvas, projectionInterval);
     if (!start || !end) return null;
-    const handles = drawingHandles(drawing, typeof index === 'number' ? index : -1, canvas);
-    let handleNodes = handles.filter(handle => !drawing.paper || (!drawing.engineOwned && (handle.endpoint === 'target' || (handle.endpoint === 'stop' && !drawing.real)))).map((handle, handleIndex) => <circle key={handleIndex} cx={handle.x} cy={handle.y} r="7" className={`drawing-handle ${handle.role === 'stop' ? 'handle-stop' : handle.role === 'target' ? 'handle-target' : drawing.type === 'ruler' ? 'handle-ruler' : ''}`} />);
+    const handles = drawing.contextMirror ? [] : drawingHandles(drawing, typeof index === 'number' ? index : -1, canvas);
+    let handleNodes = drawing.contextMirror ? [] : handles.filter(handle => !drawing.paper || (!drawing.engineOwned && (handle.endpoint === 'target' || (handle.endpoint === 'stop' && !drawing.real)))).map((handle, handleIndex) => <circle key={handleIndex} cx={handle.x} cy={handle.y} r="7" className={`drawing-handle ${handle.role === 'stop' ? 'handle-stop' : handle.role === 'target' ? 'handle-target' : drawing.type === 'ruler' ? 'handle-ruler' : ''}`} />);
     if (drawing.backtest && !showTrackerExtremePoints) handleNodes = [];
     const pricePercent = ((drawing.end.price - drawing.start.price) / drawing.start.price) * 100;
     const selectedClass = typeof index === 'number' && (selectedDrawing === index || selectedDrawings.includes(index)) ? 'drawing-selected' : undefined;
@@ -4814,12 +4821,12 @@ function Workspace() {
     const profitHeight = Math.abs(start.y - end.y);
     const riskHeight = Math.abs(start.y - end.y);
     const stopPrice = drawing.stop?.price ?? drawing.start.price - (drawing.end.price - drawing.start.price) / 4;
-    const stop = screenPoint(drawing.stop ?? { time: drawing.end.time, price: stopPrice }, canvas);
+    const stop = screenPoint(drawing.stop ?? { time: drawing.end.time, price: stopPrice }, canvas, projectionInterval);
     if (!stop) return null;
     const targetPrice = drawing.target?.price ?? drawing.end.price;
-    const targetPoint = drawing.target ? screenPoint(drawing.target, canvas) : end;
+    const targetPoint = drawing.target ? screenPoint(drawing.target, canvas, projectionInterval) : end;
     if (!targetPoint) return null;
-    const limitedStopPoint = drawing.limitedStop ? screenPoint(drawing.limitedStop, canvas) : null;
+    const limitedStopPoint = drawing.limitedStop ? screenPoint(drawing.limitedStop, canvas, projectionInterval) : null;
     const stopLabelY = drawing.type === 'short' ? Math.max(14, stop.y - 10) : stop.y + 18;
     const currentPnlLabelY = Math.max(14, end.y - 8);
     const winExitPoint = drawing.backtest && drawing.closed && drawing.status === 'CLOSED - WIN' ? end : targetPoint;
@@ -5686,6 +5693,13 @@ function Workspace() {
   });
   });
   const trackerLayerDrawings = [...backtestVisualDrawings, ...manualTrackerDrawings, ...calibrationStudyDrawings, ...forwardStudyDrawings];
+  const trackerContextMirrorDrawings: Drawing[] = trackerLayerDrawings.map(drawing => ({
+    ...drawing,
+    id: `context-mirror-${drawing.id ?? 'operation'}`,
+    chart: 'context',
+    contextMirror: true,
+    contextSourceIntervalSeconds: 60,
+  }));
   const renderOhlcOverlay = (hover: OhlcHover | null) => hover ? <div className="chart-ohlc-overlay" aria-label="Datos OHLC de la vela seleccionada"><span className="chart-ohlc-time">{chartTimeLabel(hover.time, timezone, true)}</span><span>O <b>{formatPaperPrice(hover.open)}</b></span><span>H <b className="chart-ohlc-high">{formatPaperPrice(hover.high)}</b></span><span>L <b className="chart-ohlc-low">{formatPaperPrice(hover.low)}</b></span><span>C <b>{formatPaperPrice(hover.close)}</b></span></div> : null;
   const chartStageView = <div ref={chartStage} className={`chart-stage ${tool ? 'drawing-mode' : ''}`} onPointerDownCapture={startDrawing} onPointerMoveCapture={updateDrawing} onPointerUpCapture={event => { if (!(event.target as Element).closest('.manual-forward-cut-handle')) finishDrawingAndCapture(event, 'entry'); }} onPointerCancelCapture={event => { if ((event.target as Element).closest('.manual-forward-cut-handle')) return; setDrawingStart(null); setDrawingEnd(null); setMoveStart(null); panStartRef.current = null; setResizeStart(null); setLassoStart(null); setLassoEnd(null); }}><div className="chart-viewport-snapshot" aria-label="Snapshot del viewport de entrada">X {entryViewportSnapshot.bars} · Futuro {entryViewportSnapshot.futureBars} · Y− {entryViewportSnapshot.yBelow}% · Y+ {entryViewportSnapshot.yAbove}%</div>
     {pendingBinanceTp && <div className="binance-tp-confirm" role="status"><span>Nuevo TP {pendingBinanceTp.symbol}: {formatPaperPrice(pendingBinanceTp.price)}</span><button type="button" onClick={() => void confirmBinanceTakeProfit()}>Confirmar TP</button><button type="button" onClick={() => { pendingBinanceTpRef.current = null; setPendingBinanceTp(null); }} aria-label="Cancelar cambio de TP">Cancelar</button></div>}{renderOhlcOverlay(entryOhlcHover)}
@@ -6261,7 +6275,7 @@ function Workspace() {
     {broker === 'binance' && parameterCard}
     {trackerEquityPanel}{trackerFactorPanel}{trackerRawFactorPanel}{trackerFactorTable}
   </section> : null;
-  const chartsRow = <div className="charts-row"><section ref={overviewStage} className={`secondary-chart ${tool ? 'drawing-mode' : ''}`} onPointerDownCapture={event => startDrawing(event, 'context')} onPointerMoveCapture={updateDrawing} onPointerUpCapture={event => finishDrawingAndCapture(event, 'context')} onPointerCancelCapture={() => { setDrawingStart(null); setDrawingEnd(null); setMoveStart(null); panStartRef.current = null; setResizeStart(null); setLassoStart(null); setLassoEnd(null); }}><div className="chart-panel-label">{interval.toUpperCase()} · CONTEXTO · {symbol}</div><div className="chart-viewport-snapshot" aria-label="Snapshot del viewport de contexto">X {overviewViewportSnapshot.bars} · Futuro {overviewViewportSnapshot.futureBars} · Y− {overviewViewportSnapshot.yBelow}% · Y+ {overviewViewportSnapshot.yAbove}%</div><div ref={overviewChartContainer} className="overview-chart" />{renderOhlcOverlay(overviewOhlcHover)}<svg className="overview-overlay" viewBox={`0 0 ${overviewSize.width} ${overviewSize.height}`} preserveAspectRatio="none" aria-hidden="true">{renderOverviewSessions()}{renderOverviewInterestMarkers()}{renderPriceLineHitAreas('context')}{[...drawings, ...productionDrawings, ...trackerLayerDrawings].map((drawing, index) => (!drawing.paper || !drawing.closed || drawing.id === visibleClosedId) && (!drawing.paper || !drawing.symbol || drawing.symbol === symbol) && (drawing.chart === 'context' || drawing.paper) ? renderDrawing(drawing, index, 'context') : null)}{tool && tool !== 'pan' && drawingStart && drawingEnd && drawingCanvas === 'context' && renderDrawing({ type: tool, chart: 'context', start: drawingStart, end: drawingEnd }, 'preview', 'context')}{lassoStart && lassoEnd && drawingCanvas === 'context' && <rect x={Math.min(lassoStart.x, lassoEnd.x)} y={Math.min(lassoStart.y, lassoEnd.y)} width={Math.abs(lassoStart.x - lassoEnd.x)} height={Math.abs(lassoStart.y - lassoEnd.y)} className="selection-lasso" />}</svg></section><section className="primary-chart"><div className="chart-panel-label">{entryInterval.toUpperCase()} · AJUSTE DE ENTRADA</div>{chartStageView}</section></div>;
+  const chartsRow = <div className="charts-row"><section ref={overviewStage} className={`secondary-chart ${tool ? 'drawing-mode' : ''}`} onPointerDownCapture={event => startDrawing(event, 'context')} onPointerMoveCapture={updateDrawing} onPointerUpCapture={event => finishDrawingAndCapture(event, 'context')} onPointerCancelCapture={() => { setDrawingStart(null); setDrawingEnd(null); setMoveStart(null); panStartRef.current = null; setResizeStart(null); setLassoStart(null); setLassoEnd(null); }}><div className="chart-panel-label">{interval.toUpperCase()} · CONTEXTO · {symbol}</div><div className="chart-viewport-snapshot" aria-label="Snapshot del viewport de contexto">X {overviewViewportSnapshot.bars} · Futuro {overviewViewportSnapshot.futureBars} · Y− {overviewViewportSnapshot.yBelow}% · Y+ {overviewViewportSnapshot.yAbove}%</div><div ref={overviewChartContainer} className="overview-chart" />{renderOhlcOverlay(overviewOhlcHover)}<svg className="overview-overlay" viewBox={`0 0 ${overviewSize.width} ${overviewSize.height}`} preserveAspectRatio="none" aria-hidden="true">{renderOverviewSessions()}{renderOverviewInterestMarkers()}{renderPriceLineHitAreas('context')}{[...drawings, ...productionDrawings, ...trackerLayerDrawings, ...trackerContextMirrorDrawings].map((drawing, index) => (!drawing.paper || !drawing.closed || drawing.id === visibleClosedId) && (!drawing.paper || !drawing.symbol || drawing.symbol === symbol) && (drawing.chart === 'context' || drawing.paper) ? renderDrawing(drawing, index, 'context') : null)}{tool && tool !== 'pan' && drawingStart && drawingEnd && drawingCanvas === 'context' && renderDrawing({ type: tool, chart: 'context', start: drawingStart, end: drawingEnd }, 'preview', 'context')}{lassoStart && lassoEnd && drawingCanvas === 'context' && <rect x={Math.min(lassoStart.x, lassoEnd.x)} y={Math.min(lassoStart.y, lassoEnd.y)} width={Math.abs(lassoStart.x - lassoEnd.x)} height={Math.abs(lassoStart.y - lassoEnd.y)} className="selection-lasso" />}</svg></section><section className="primary-chart"><div className="chart-panel-label">{entryInterval.toUpperCase()} · AJUSTE DE ENTRADA</div>{chartStageView}</section></div>;
 
   const desktopManualTrackerChartLayout = showManualTracker
     ? <div className="manual-tracker-chart-layout">{manualTrackerControlCard}{manualForwardCutResultCard}{chartsRow}{manualBalancePanel}{manualMaxBalanceTpPanel}{manualMinBalanceTpPanel}{manualScanMaxBalanceTpPanel}{manualScanTpHeatmapPanel}{manualScanTpCurveGridPanel}</div>
