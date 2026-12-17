@@ -1,6 +1,7 @@
 /**
- * Projects an event timestamp onto the chart's logical candle axis. This lets
- * 1m Tracker fills retain their minute position when shown on a coarser chart.
+ * Snaps an event timestamp to the logical index of its containing chart candle.
+ * Events from a 1m Tracker therefore align to a real 5m candle instead of
+ * floating between candle slots on the context chart.
  */
 export function projectTimestampToLogicalIndex(timestamp: number, candles: ReadonlyArray<number | { time: number }>, intervalSeconds: number): number | null {
   if (!candles.length || !Number.isFinite(timestamp)) return null;
@@ -15,13 +16,17 @@ export function projectTimestampToLogicalIndex(timestamp: number, candles: Reado
   }
   if (low < candles.length && timeAt(low) === timestamp) return low;
   if (low === 0) return 0;
-  if (low === candles.length) {
-    const lastIndex = candles.length - 1;
-    return lastIndex + (timestamp - timeAt(lastIndex)) / interval;
-  }
-  const previousTime = timeAt(low - 1);
+
+  // Logical positions correspond to candle slots, so choose the last candle
+  // whose open time is at or before the event. Never interpolate a fractional
+  // index: a 1m operation inside a 5m candle belongs to that 5m candle.
+  const previousIndex = low - 1;
+  const previousTime = timeAt(previousIndex);
+  if (timestamp - previousTime < interval) return previousIndex;
+
+  // If the feed has a gap, select the closest existing candle slot. This keeps
+  // the drawing attached to a real candle without inventing positions.
+  if (low >= candles.length) return candles.length - 1;
   const nextTime = timeAt(low);
-  const span = nextTime - previousTime;
-  if (!(span > 0)) return low - 1;
-  return low - 1 + (timestamp - previousTime) / span;
+  return timestamp - previousTime <= nextTime - timestamp ? previousIndex : low;
 }

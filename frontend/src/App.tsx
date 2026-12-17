@@ -4786,8 +4786,8 @@ function Workspace() {
     if (productionOnly && drawing.paper && !drawing.real) return null;
     const { chart, candles } = chartContext(canvas);
     if (!chart || !candles) return null;
-    // Context Tracker mirrors project each 1m operation point between context
-    // candle coordinates, preserving sub-5m timing without another simulation.
+    // Context Tracker mirrors snap each 1m operation point to its containing
+    // context candle so markers stay anchored to the 5m X-axis.
     const projectionInterval = drawing.contextMirror ? drawing.contextSourceIntervalSeconds : undefined;
     const start = screenPoint(drawing.start, canvas, projectionInterval);
     const end = screenPoint(drawing.end, canvas, projectionInterval);
