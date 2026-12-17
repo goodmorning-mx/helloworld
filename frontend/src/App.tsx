@@ -2057,6 +2057,8 @@ function Workspace() {
   const [symbolHistoryReady, setSymbolHistoryReady] = useState(false);
   const [trackerEquityHover, setTrackerEquityHover] = useState<{ x: number; y: number; equity: number; time: number; side: string; status: string } | null>(null);
   const [showHeikinAshi, setShowHeikinAshi] = useState(() => localStorage.getItem('helloworld-heikin-ashi') === 'true');
+  const showHeikinAshiRef = useRef(showHeikinAshi);
+  showHeikinAshiRef.current = showHeikinAshi;
   const [rsiPeriod, setRsiPeriod] = useState(() => Number(localStorage.getItem('helloworld-rsi-period') ?? 14) || 14);
   const [rsiLowBand, setRsiLowBand] = useState(() => Number(localStorage.getItem('helloworld-rsi-low-band') ?? 30) || 30);
   const [rsiHighBand, setRsiHighBand] = useState(() => Number(localStorage.getItem('helloworld-rsi-high-band') ?? 70) || 70);
@@ -3179,7 +3181,7 @@ function Workspace() {
               void cacheBars(symbol, entryInterval, older);
               candleDataRef.current = candleBarsRef.current.map(({ time, close }) => ({ time, close }));
               const visibleBars = renderBars(candleBarsRef.current, MAX_ENTRY_RENDER_BARS);
-              if (showHeikinAshi) {
+              if (showHeikinAshiRef.current) {
                 entryHeikinAshiBarsRef.current = calculateHeikinAshi(visibleBars) as LiveBar[];
                 setDataPreservingRange(entryHeikinAshiBarsRef.current);
               } else setDataPreservingRange(visibleBars);
@@ -3206,7 +3208,7 @@ function Workspace() {
       candleDataRef.current = parsed.map(({ time, close }) => ({ time, close }));
       const visibleBars = renderBars(parsed, MAX_ENTRY_RENDER_BARS);
       initializingViewport = true;
-      if (showHeikinAshi) {
+      if (showHeikinAshiRef.current) {
         entryHeikinAshiBarsRef.current = calculateHeikinAshi(visibleBars) as LiveBar[];
         setDataPreservingRange(entryHeikinAshiBarsRef.current);
       } else setDataPreservingRange(visibleBars);
@@ -3233,10 +3235,10 @@ function Workspace() {
           candleDataRef.current = candleBarsRef.current.map(({ time, close }) => ({ time, close }));
           const visibleBars = renderBars(candleBarsRef.current, MAX_ENTRY_RENDER_BARS);
           if (!polling) initializingViewport = true;
-          if (hadBars && !showHeikinAshi) candles.update(candleBarsRef.current[candleBarsRef.current.length - 1]);
+          if (hadBars && !showHeikinAshiRef.current) candles.update(candleBarsRef.current[candleBarsRef.current.length - 1]);
           else {
-            if (showHeikinAshi) entryHeikinAshiBarsRef.current = calculateHeikinAshi(visibleBars) as LiveBar[];
-            setDataPreservingRange(showHeikinAshi ? entryHeikinAshiBarsRef.current : visibleBars);
+            if (showHeikinAshiRef.current) entryHeikinAshiBarsRef.current = calculateHeikinAshi(visibleBars) as LiveBar[];
+            setDataPreservingRange(showHeikinAshiRef.current ? entryHeikinAshiBarsRef.current : visibleBars);
           }
           if (!polling) {
             applyDefaultChartViewport(chart, visibleBars, ENTRY_VIEWPORT_DEFAULTS.bars, ENTRY_VIEWPORT_DEFAULTS.futureBars, ENTRY_VIEWPORT_DEFAULTS.yBelow, ENTRY_VIEWPORT_DEFAULTS.yAbove);
@@ -3266,7 +3268,7 @@ function Workspace() {
             trimRollingBars(entryHeikinAshiBarsRef.current);
           }
           upsertLatestClose(candleDataRef.current, liveBar);
-          if (showHeikinAshi) {
+          if (showHeikinAshiRef.current) {
             const heikinBar = updateHeikinAshiTail(candleBarsRef.current, entryHeikinAshiBarsRef.current);
             if (heikinBar) candles.update(heikinBar);
           }
@@ -3290,7 +3292,7 @@ function Workspace() {
       candleDataRef.current = candleBarsRef.current.map(({ time, close }) => ({ time, close }));
       const visibleBars = renderBars(candleBarsRef.current, MAX_ENTRY_RENDER_BARS);
       initializingViewport = true;
-      if (showHeikinAshi) {
+      if (showHeikinAshiRef.current) {
         entryHeikinAshiBarsRef.current = calculateHeikinAshi(visibleBars) as LiveBar[];
         setDataPreservingRange(entryHeikinAshiBarsRef.current);
       } else setDataPreservingRange(visibleBars);
@@ -3325,7 +3327,7 @@ function Workspace() {
         candleDataRef.current = candleBarsRef.current.map(({ time, close }) => ({ time, close }));
         const visibleBars = renderBars(candleBarsRef.current, MAX_ENTRY_RENDER_BARS);
         initializingViewport = true;
-        if (showHeikinAshi) {
+        if (showHeikinAshiRef.current) {
           entryHeikinAshiBarsRef.current = calculateHeikinAshi(visibleBars) as LiveBar[];
           setDataPreservingRange(entryHeikinAshiBarsRef.current);
         } else setDataPreservingRange(visibleBars);
@@ -3362,7 +3364,7 @@ function Workspace() {
             trimRollingBars(entryHeikinAshiBarsRef.current);
           }
           upsertLatestClose(candleDataRef.current, liveBar);
-          if (showHeikinAshi) {
+          if (showHeikinAshiRef.current) {
             const heikinBar = updateHeikinAshiTail(candleBarsRef.current, entryHeikinAshiBarsRef.current);
             if (heikinBar) candles.update(heikinBar);
           }
@@ -3386,7 +3388,7 @@ function Workspace() {
         trimRollingBars(candleDataRef.current);
         trimRollingBars(entryHeikinAshiBarsRef.current);
       }
-      if (showHeikinAshi) {
+      if (showHeikinAshiRef.current) {
         const heikinBar = updateHeikinAshiTail(candleBarsRef.current, entryHeikinAshiBarsRef.current);
         if (heikinBar) candles.update(heikinBar);
       }
@@ -3480,7 +3482,7 @@ function Workspace() {
       loadingOlderRef.current = false;
       chart.remove();
     };
-  }, [auth.accessToken, broker, symbol, showHeikinAshi]);
+  }, [auth.accessToken, broker, symbol]);
 
   useEffect(() => {
     if (!binanceRules) return;
@@ -3572,7 +3574,7 @@ function Workspace() {
         void cacheBars(symbol, gatewayInterval, older);
         overviewCandleDataRef.current = overviewBarsRef.current.map(({ time, close }) => ({ time, close }));
         const visibleBars = renderBars(overviewBarsRef.current, MAX_CONTEXT_RENDER_BARS);
-        if (showHeikinAshi) {
+        if (showHeikinAshiRef.current) {
           overviewHeikinAshiBarsRef.current = calculateHeikinAshi(overviewBarsRef.current) as LiveBar[];
           candles.setData(renderBars(overviewHeikinAshiBarsRef.current, MAX_CONTEXT_RENDER_BARS));
         } else candles.setData(visibleBars);
@@ -3599,10 +3601,10 @@ function Workspace() {
           overviewCandleDataRef.current = overviewBarsRef.current.map(({ time, close }) => ({ time, close }));
           const visibleBars = renderBars(overviewBarsRef.current, MAX_CONTEXT_RENDER_BARS);
           if (!polling) initializingViewport = true;
-          if (hadBars && !showHeikinAshi) candles.update(overviewBarsRef.current[overviewBarsRef.current.length - 1]);
+          if (hadBars && !showHeikinAshiRef.current) candles.update(overviewBarsRef.current[overviewBarsRef.current.length - 1]);
           else {
-            if (showHeikinAshi) overviewHeikinAshiBarsRef.current = calculateHeikinAshi(overviewBarsRef.current) as LiveBar[];
-            setDataPreservingRange(showHeikinAshi ? renderBars(overviewHeikinAshiBarsRef.current, MAX_CONTEXT_RENDER_BARS) : visibleBars);
+            if (showHeikinAshiRef.current) overviewHeikinAshiBarsRef.current = calculateHeikinAshi(overviewBarsRef.current) as LiveBar[];
+            setDataPreservingRange(showHeikinAshiRef.current ? renderBars(overviewHeikinAshiBarsRef.current, MAX_CONTEXT_RENDER_BARS) : visibleBars);
           }
           if (!polling) {
             applyDefaultChartViewport(chart, visibleBars, viewportBars, viewportFutureBars, viewportYBelow, viewportYAbove);
@@ -3630,7 +3632,7 @@ function Workspace() {
           const lastCandleData = overviewCandleDataRef.current[overviewCandleDataRef.current.length - 1];
           if (lastCandleData?.time === liveBar.time) lastCandleData.close = liveBar.close;
           else overviewCandleDataRef.current.push({ time: liveBar.time, close: liveBar.close });
-          if (showHeikinAshi) {
+          if (showHeikinAshiRef.current) {
             const heikinBar = updateHeikinAshiTail(overviewBarsRef.current, overviewHeikinAshiBarsRef.current);
             if (heikinBar) candles.update(heikinBar);
           }
@@ -3652,7 +3654,7 @@ function Workspace() {
       overviewCandleDataRef.current = parsed.map(({ time, close }) => ({ time, close }));
       const visibleBars = renderBars(parsed, MAX_CONTEXT_RENDER_BARS);
       initializingViewport = true;
-      if (showHeikinAshi) {
+      if (showHeikinAshiRef.current) {
         overviewHeikinAshiBarsRef.current = calculateHeikinAshi(overviewBarsRef.current) as LiveBar[];
         setDataPreservingRange(renderBars(overviewHeikinAshiBarsRef.current, MAX_CONTEXT_RENDER_BARS));
       } else setDataPreservingRange(visibleBars);
@@ -3684,7 +3686,7 @@ function Workspace() {
         overviewCandleDataRef.current = overviewBarsRef.current.map(({ time, close }) => ({ time, close }));
         const visibleBars = renderBars(overviewBarsRef.current, MAX_CONTEXT_RENDER_BARS);
         initializingViewport = true;
-        if (showHeikinAshi) {
+        if (showHeikinAshiRef.current) {
           overviewHeikinAshiBarsRef.current = calculateHeikinAshi(overviewBarsRef.current) as LiveBar[];
           setDataPreservingRange(renderBars(overviewHeikinAshiBarsRef.current, MAX_CONTEXT_RENDER_BARS));
         } else setDataPreservingRange(visibleBars);
@@ -3708,7 +3710,7 @@ function Workspace() {
             trimRollingBars(overviewHeikinAshiBarsRef.current);
           }
           upsertLatestClose(overviewCandleDataRef.current, liveBar);
-          if (showHeikinAshi) {
+          if (showHeikinAshiRef.current) {
             const heikinBar = updateHeikinAshiTail(overviewBarsRef.current, overviewHeikinAshiBarsRef.current);
             if (heikinBar) candles.update(heikinBar);
           }
@@ -3729,7 +3731,7 @@ function Workspace() {
         trimRollingBars(overviewCandleDataRef.current);
         trimRollingBars(overviewHeikinAshiBarsRef.current);
       }
-      if (showHeikinAshi) {
+      if (showHeikinAshiRef.current) {
         const heikinBar = updateHeikinAshiTail(overviewBarsRef.current, overviewHeikinAshiBarsRef.current);
         if (heikinBar) candles.update(heikinBar);
       }
@@ -3738,7 +3740,38 @@ function Workspace() {
       if (isNewBar) setTrackerRevision(value => value + 1);
     };
     return () => { active = false; stream.close(); chart.timeScale().unsubscribeVisibleTimeRangeChange(refreshOverview); chart.timeScale().unsubscribeVisibleLogicalRangeChange(refreshOverview); chart.unsubscribeCrosshairMove(crosshairHandler); chart.unsubscribeClick(clickHandler); overviewChartContainer.current?.removeEventListener('wheel', wheelHandler); setOverviewOhlcHover(null); overviewChartRef.current = null; overviewCandlesRef.current = null; overviewCandleDataRef.current = []; overviewBarsRef.current = []; overviewHeikinAshiBarsRef.current = []; overviewLoadingOlderRef.current = false; chart.remove(); };
-  }, [auth.accessToken, broker, symbol, interval, timezone, mobilePwa, showHeikinAshi]);
+  }, [auth.accessToken, broker, symbol, interval, timezone, mobilePwa]);
+
+  useEffect(() => {
+    const replaceSeriesData = (
+      chart: typeof chartRef.current,
+      series: typeof candlesRef.current,
+      data: Array<{ time: UTCTimestamp; open: number; high: number; low: number; close: number }>,
+    ) => {
+      if (!chart || !series || data.length === 0) return;
+      const logicalRange = chart.timeScale().getVisibleLogicalRange();
+      const priceRange = chart.priceScale('right').getVisibleRange();
+      series.setData(data);
+      if (logicalRange) chart.timeScale().setVisibleLogicalRange(logicalRange);
+      if (priceRange) chart.priceScale('right').setVisibleRange(priceRange);
+    };
+
+    const entryBars = renderBars(candleBarsRef.current, MAX_ENTRY_RENDER_BARS);
+    if (entryBars.length) {
+      entryHeikinAshiBarsRef.current = showHeikinAshi
+        ? calculateHeikinAshi(entryBars) as LiveBar[]
+        : [];
+      replaceSeriesData(chartRef.current, candlesRef.current, showHeikinAshi ? entryHeikinAshiBarsRef.current : entryBars);
+    }
+
+    if (!mobilePwa) {
+      overviewHeikinAshiBarsRef.current = showHeikinAshi
+        ? calculateHeikinAshi(overviewBarsRef.current) as LiveBar[]
+        : [];
+      const contextBars = showHeikinAshi ? overviewHeikinAshiBarsRef.current : overviewBarsRef.current;
+      replaceSeriesData(overviewChartRef.current, overviewCandlesRef.current, renderBars(contextBars, MAX_CONTEXT_RENDER_BARS));
+    }
+  }, [showHeikinAshi, mobilePwa]);
 
   useEffect(() => {
     if (!binanceRules || mobilePwa) return;
