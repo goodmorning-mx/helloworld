@@ -63,7 +63,7 @@ test('Secondary Returns compares only prior candle bodies and places its event a
   assert.ok(event.side === 'long' ? event.price > expectedComparator : event.price < expectedComparator);
 });
 
-test('Secondary Returns closes the matching open Manual Tracker operation at candle close', () => {
+test('Secondary Returns closes and reverses the matching Manual Tracker operation at candle close', () => {
   const bars = makeBars(480);
   const period = 6;
   const levels = calculateTrackerLevels(bars, period);
@@ -90,6 +90,10 @@ test('Secondary Returns closes the matching open Manual Tracker operation at can
   assert.equal(firstOperation.end.time, selectedEvent.time);
   assert.equal(firstOperation.end.price, bars[closeIndex].close);
   assert.equal(firstOperation.status, firstOperation.pnl > 0 ? 'CLOSED - WIN' : 'CLOSED - FAILED');
+  const reversedOperation = result.find(operation => operation.start.time === selectedEvent.time);
+  assert.ok(reversedOperation, 'the opposite operation opens on the same candle close');
+  assert.equal(reversedOperation.side, matching.side === 'long' ? 'short' : 'long');
+  assert.equal(reversedOperation.start.price, bars[closeIndex].close);
 });
 
 test('TP optimization reports the maximum compounded balance for every 0.05% candidate', async () => {

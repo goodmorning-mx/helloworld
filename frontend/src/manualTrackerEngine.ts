@@ -363,6 +363,10 @@ export function runTrackerVisualSimulation(
           openOperation = retrySignal
             ? createOperation(index, Number(bar.time), exitPrice, retrySignal.side, retrySignal.level)
             : null;
+        } else if (exitReason === 'SECONDARY_RETURN') {
+          // Secondary Returns flips direction at the same completed candle
+          // close, mirroring the Tracker's immediate reversal after a TP.
+          openOperation = createOperation(index, Number(bar.time), exitPrice, closedOperation.side === 'long' ? 'short' : 'long', closedOperation.level);
         }
         continue;
       }
