@@ -657,7 +657,7 @@
 .manual-tp-min-legend small { margin-left: auto; color: #738699; }
 .manual-tracker-control-card > header { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin: 0 0 .45rem; color: #c4b5fd; font: 800 .6rem 'DM Mono', monospace; letter-spacing: .08em; }
 .manual-tracker-control-card > header small { color: #8090a4; font: 500 .52rem 'DM Mono', monospace; }
-.manual-tracker-control-grid { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: .4rem; }
+.manual-tracker-control-grid { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: .4rem; }
 .manual-tracker-summary-row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .4rem; margin-top: .4rem; }
 .manual-tracker-summary-row .manual-control-result { grid-column: auto; }
 .manual-control-tile { display: flex; min-width: 0; min-height: 48px; flex-direction: column; justify-content: center; gap: .22rem; padding: .35rem .5rem; border: 1px solid #354252; border-radius: 6px; background: #0c1219; }
@@ -677,6 +677,13 @@
 .manual-control-period { border-color: #725aa7; background: #161220; }
 .manual-control-ssl-period { border-color: #39708c; background: #101c27; }
 .manual-control-secondary-period { border-color: #0e7490; background: #08202a; }
+.manual-control-secondary-mode { border-color: #16849a; background: #0b1d23; }
+.manual-control-secondary-mode.is-enabled { border-color: #22d3ee; background: #08242b; box-shadow: inset 0 0 0 1px rgba(34, 211, 238, .12); }
+.manual-control-secondary-mode.is-enabled .manual-extreme-points-toggle { border-color: #22d3ee; background: #0d3039; color: #67e8f9; }
+.manual-control-baseline { border-color: #8e75bb; background: #171321; }
+.manual-control-baseline > strong { color: #d4c3ff; }
+.manual-control-baseline.profit-positive > strong { color: #55e1a0; }
+.manual-control-baseline.profit-negative > strong { color: #ff8588; }
 .manual-control-extreme-points { border-color: #536779; background: #101923; }
 .manual-extreme-points-toggle { min-height: 25px; padding: .15rem .35rem; border: 1px solid #536779; border-radius: 5px; background: #18232e; color: #9aabc0; font: 800 .56rem 'DM Mono', monospace; cursor: pointer; }
 .manual-extreme-points-toggle.is-visible { border-color: #22d3ee; background: #10252c; color: #67e8f9; }
@@ -788,6 +795,7 @@
 .manual-scanner-chip-negative span { color: #ff8588; }
 .manual-scanner-chip:hover, .manual-scanner-chip-active { border-color: #b08aff; box-shadow: 0 0 0 1px #b08aff50; }
 .manual-scanner-chip-active b { color: #d3bbff; }
+@media (max-width: 1250px) { .manual-tracker-control-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
 @media (max-width: 1050px) { .manual-tracker-control-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }.manual-tracker-summary-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 650px) { .manual-mode-indicator { flex-basis: 20px; width: 20px; height: 20px; }.manual-scanner-chips { flex: 1 1 100%; max-width: 100%; order: 5; }.manual-scanner-chip { min-height: 28px; }.pwa-mobile-header:has(.manual-scanner-chips) { height: auto; min-height: 58px; flex-wrap: wrap; justify-content: flex-start; }.pwa-mobile-header .manual-scanner-chips { flex: 1 1 100%; max-width: 100%; }.manual-tracker-control-card { padding: .45rem; }.manual-tracker-control-card > header { align-items: flex-start; flex-direction: column; }.manual-tracker-control-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .3rem; }.manual-tracker-summary-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .3rem; }.manual-tracker-summary-row .manual-control-result,.manual-tracker-summary-row .manual-control-forward-sum,.manual-tracker-summary-row .manual-control-forward-max,.manual-tracker-summary-row .manual-control-back-max { grid-column: span 2; }.manual-control-tile { padding: .3rem; }.manual-control-result { grid-column: span 3; }.manual-control-tile > small { font-size: .43rem; }.manual-control-tile > em { font-size: .45rem; }.manual-tracker-table-heading { align-items: flex-start; flex-direction: column; } }
 @media (max-width: 650px) { .manual-balance-panel { padding: .5rem; }.manual-balance-panel > header { align-items: flex-start; flex-direction: column; }.manual-balance-panel > header small { text-align: left; }.manual-balance-equity-chart { height: 185px; }.manual-balance-equity-legend small { flex-basis: 100%; margin-left: 0; } }

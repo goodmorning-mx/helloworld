@@ -1,5 +1,6 @@
 import {
   analyzeManualTrackerForwardAtCut,
+  calculateSecondaryReturnEvents,
   findBestTrackerLossLimit,
   MANUAL_TRACKER_INITIAL_BALANCE_USDT,
   runTrackerVisualSimulation,
@@ -35,6 +36,9 @@ scope.onmessage = async (event: MessageEvent<ManualTrackerWorkerRequest>) => {
     const startedAt = performance.now();
     const levels = calculateTrackerLevels(request.bars, request.trackerPeriod);
     const signals = request.bars.map((bar, index) => calculateTrackerSignal(bar.close, levels[index] ?? null));
+    const secondaryReturnEvents = request.secondaryReturnsEnabled
+      ? calculateSecondaryReturnEvents(request.bars, request.secondaryTrackerPeriod ?? 5, request.sslPeriod ?? 9)
+      : undefined;
     const rawOperations = runTrackerVisualSimulation(
       request.bars,
       request.trackerPeriod,
@@ -50,6 +54,7 @@ scope.onmessage = async (event: MessageEvent<ManualTrackerWorkerRequest>) => {
       undefined,
       undefined,
       signals,
+      secondaryReturnEvents,
     ).filter(operation => operation.closed);
     const lossLimitPercent = findBestTrackerLossLimit(rawOperations, request.stopPercent).limit;
     const operations = runTrackerVisualSimulation(
@@ -67,6 +72,7 @@ scope.onmessage = async (event: MessageEvent<ManualTrackerWorkerRequest>) => {
       Math.max(1, Math.round(request.trackerPeriod)),
       lossLimitPercent,
       signals,
+      secondaryReturnEvents,
     ).filter(operation => operation.closed).map(operation => ({
       ...operation,
       start: { ...operation.start, time: operation.start.time + 60 },

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { calculateTrackerLevels, calculateTrackerSignal } from '../src/indicators.ts';
-import { MANUAL_TRACKER_TP_STEP_PERCENT, optimizeManualTrackerTarget, runTrackerVisualSimulation } from '../src/manualTrackerEngine.ts';
+import { calculateSecondaryReturnEvents, MANUAL_TRACKER_TP_STEP_PERCENT, optimizeManualTrackerTarget, runTrackerVisualSimulation } from '../src/manualTrackerEngine.ts';
 
 const makeBars = (count: number) => Array.from({ length: count }, (_, index) => {
   const close = 100 + Math.sin(index / 3.8) * 2.8 + Math.sin(index / 11) * 3.4 + index * 0.018;
@@ -41,6 +41,55 @@ test('precomputed Tracker signals preserve the exact limited-operation results',
   const prefabricated = simulate(signals);
   assert.ok(baseline.length > 0, 'fixture exercises completed Tracker operations');
   assert.deepEqual(prefabricated, baseline);
+});
+
+test('Secondary Returns compares only prior candle bodies and places its event at the crossing close', () => {
+  const bars = makeBars(480);
+  const period = 2;
+  const events = calculateSecondaryReturnEvents(bars, period, 9);
+  const eventIndex = events.findIndex(Boolean);
+  assert.ok(eventIndex >= period, 'fixture produces a Secondary Returns crossing');
+  const event = events[eventIndex]!;
+  assert.equal(event.time, bars[eventIndex].time);
+  assert.equal(event.price, bars[eventIndex].close);
+
+  const window = bars.slice(eventIndex - period, eventIndex);
+  const expectedComparator = event.side === 'long'
+    ? Math.max(...window.map(bar => Math.max(bar.open, bar.close)))
+    : Math.min(...window.map(bar => Math.min(bar.open, bar.close)));
+  assert.equal(event.comparisonPrice, expectedComparator);
+  assert.ok(window.some(bar => bar.time === event.comparisonTime));
+  assert.notEqual(event.comparisonTime, event.time, 'current candle is excluded from its own comparison window');
+  assert.ok(event.side === 'long' ? event.price > expectedComparator : event.price < expectedComparator);
+});
+
+test('Secondary Returns closes the matching open Manual Tracker operation at candle close', () => {
+  const bars = makeBars(480);
+  const period = 6;
+  const levels = calculateTrackerLevels(bars, period);
+  const signals = bars.map((bar, index) => calculateTrackerSignal(bar.close, levels[index] ?? null));
+  const events = calculateSecondaryReturnEvents(bars, 2, 9);
+  const baseline = runTrackerVisualSimulation(bars, period, 0.2, 0.65, 100, 100, 8, true, null, levels, true, undefined, undefined, signals);
+  const matching = baseline.find(operation => {
+    if (!operation.closed) return false;
+    const entryIndex = bars.findIndex(bar => bar.time === operation.start.time);
+    const closeIndex = bars.findIndex(bar => bar.time === operation.end.time);
+    return events.some((event, index) => index > entryIndex && index <= closeIndex && event?.side === operation.side);
+  });
+  assert.ok(matching, 'fixture has an active Tracker operation crossed by a matching Secondary Returns event');
+  const entryIndex = bars.findIndex(bar => bar.time === matching.start.time);
+  const closeIndex = bars.findIndex((bar, index) => index > entryIndex && bar.time <= matching.end.time && events[index]?.side === matching.side);
+  const selectedEvent = events[closeIndex]!;
+  const secondaryEvents = bars.map(() => null);
+  secondaryEvents[closeIndex] = selectedEvent;
+
+  const result = runTrackerVisualSimulation(bars, period, 0.2, 0.65, 100, 100, 8, true, null, levels, true, undefined, undefined, signals, secondaryEvents);
+  const firstOperation = result.find(operation => operation.start.time === matching.start.time);
+  assert.ok(firstOperation?.closed);
+  assert.equal(firstOperation.closeReason, 'SECONDARY_RETURN');
+  assert.equal(firstOperation.end.time, selectedEvent.time);
+  assert.equal(firstOperation.end.price, bars[closeIndex].close);
+  assert.equal(firstOperation.status, firstOperation.pnl > 0 ? 'CLOSED - WIN' : 'CLOSED - FAILED');
 });
 
 test('TP optimization reports the maximum compounded balance for every 0.05% candidate', async () => {

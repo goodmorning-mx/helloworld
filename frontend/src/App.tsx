@@ -15,6 +15,7 @@ import {
   emptyManualScannerCombinedResult,
   findBestTrackerLossLimit,
   MANUAL_TRACKER_TP_STEP_PERCENT,
+  calculateSecondaryReturnEvents,
   manualCombinedCacheSignature,
   runTrackerVisualSimulation,
   trackerOperationsFromScanner,
@@ -1896,6 +1897,7 @@ function Workspace() {
   const [manualTrackerPeriodDraft, setManualTrackerPeriodDraft] = useState(() => localStorage.getItem('helloworld-manual-tracker-period') ?? localStorage.getItem('helloworld-tracker-period') ?? '5');
   const [secondaryTrackerPeriod, setSecondaryTrackerPeriod] = useState(() => Math.max(1, Math.min(100, Number(localStorage.getItem('helloworld-secondary-tracker-period') ?? 5) || 5)));
   const [secondaryTrackerPeriodDraft, setSecondaryTrackerPeriodDraft] = useState(() => localStorage.getItem('helloworld-secondary-tracker-period') ?? '5');
+  const [secondaryReturnsTradingEnabled, setSecondaryReturnsTradingEnabled] = useState(() => localStorage.getItem('helloworld-secondary-returns-trading') === 'true');
   const secondaryTrackerParsedPeriod = Number(secondaryTrackerPeriodDraft);
   const secondaryTrackerEffectivePeriod = Number.isFinite(secondaryTrackerParsedPeriod)
     ? Math.max(1, Math.min(100, Math.round(secondaryTrackerParsedPeriod)))
@@ -2200,7 +2202,7 @@ function Workspace() {
   }, [replayState.active, replayState.running]);
   type ChartPoint = { time: UTCTimestamp; price: number };
   type ChartCanvas = 'entry' | 'context';
-  type Drawing = { id?: string; symbol?: string; type: 'line' | 'ruler' | 'long' | 'short' | 'zoom'; start: ChartPoint; end: ChartPoint; stop?: ChartPoint; limitedStop?: ChartPoint; limitedStopRoePercent?: number; target?: ChartPoint; chart?: ChartCanvas; paper?: boolean; real?: boolean; backtest?: boolean; trackerLive?: boolean; manualTracker?: boolean; forwardStudy?: boolean; calibrationStudy?: boolean; engineOwned?: boolean; closed?: boolean; limited?: boolean; closeReason?: 'TP' | 'SL' | 'MANUAL'; status?: 'OPEN' | 'CLOSED - WIN' | 'CLOSED - FAILED'; riskPercent?: number; quantity?: number; notional?: number; margin?: number; pnl?: number; resultRoePercent?: number; leverage?: number; fees?: number; balanceAfter?: number; bodyAveragePercentAtOpen?: number; bodyAveragePercentAtClose?: number; averageCandleVolatilityPercent?: number; averageCandleVolatilityCount?: number; finalTargetPercent?: number; finalTargetRoePercent?: number; maxRoe?: TrackerExtremePoint; realMaxRoe?: TrackerExtremePoint; minRoe?: TrackerExtremePoint; realMinRoe?: TrackerExtremePoint };
+  type Drawing = { id?: string; symbol?: string; type: 'line' | 'ruler' | 'long' | 'short' | 'zoom'; start: ChartPoint; end: ChartPoint; stop?: ChartPoint; limitedStop?: ChartPoint; limitedStopRoePercent?: number; target?: ChartPoint; chart?: ChartCanvas; paper?: boolean; real?: boolean; backtest?: boolean; trackerLive?: boolean; manualTracker?: boolean; forwardStudy?: boolean; calibrationStudy?: boolean; engineOwned?: boolean; closed?: boolean; limited?: boolean; closeReason?: 'TP' | 'SL' | 'SECONDARY_RETURN' | 'MANUAL'; status?: 'OPEN' | 'CLOSED - WIN' | 'CLOSED - FAILED'; riskPercent?: number; quantity?: number; notional?: number; margin?: number; pnl?: number; resultRoePercent?: number; leverage?: number; fees?: number; balanceAfter?: number; bodyAveragePercentAtOpen?: number; bodyAveragePercentAtClose?: number; averageCandleVolatilityPercent?: number; averageCandleVolatilityCount?: number; finalTargetPercent?: number; finalTargetRoePercent?: number; maxRoe?: TrackerExtremePoint; realMaxRoe?: TrackerExtremePoint; minRoe?: TrackerExtremePoint; realMinRoe?: TrackerExtremePoint };
   const [drawings, setDrawings] = useState<Drawing[]>([]);
   const [chartEventRules, setChartEventRules] = useState<ChartEventRule[]>(() => {
     try {
@@ -5275,7 +5277,7 @@ function Workspace() {
     return () => { active = false; window.clearTimeout(timer); };
   }, [showManualTracker, currentManualBackSignature, prefabricatedManualBackMatches, manualTrackerComputationKey, manualTrackerBackBars, manualTrackerEffectivePeriod, manualTrackerStopPercent, manualTrackerTargetPercent, manualTrackerLeverage]);
 
-  const manualTrackerComputation = useMemo(() => {
+  const manualTrackerBaseComputation = useMemo(() => {
     const empty = { operations: [] as TrackerVirtualOperation[], elapsedMs: 0, lossLimitPercent: 0, source: 'EMPTY' as const };
     if (!showManualTracker) return empty;
     if (prefabricatedManualBackMatches && prefabricatedManualBack) {
@@ -5297,11 +5299,62 @@ function Workspace() {
     }
     return empty;
   }, [showManualTracker, prefabricatedManualBackMatches, prefabricatedManualBackWindowMatches, prefabricatedManualBack, manualTrackerWorkerComputation, manualTrackerComputationKey, symbol, currentManualBackSignature]);
+  const manualTrackerSecondaryComputationKey = `${manualTrackerComputationKey}:secondary=n${secondaryTrackerEffectivePeriod}:ssl${sslPeriod}`;
+  const manualTrackerSecondaryCacheRef = useRef(new Map<string, { operations: TrackerVirtualOperation[]; elapsedMs: number; lossLimitPercent: number }>());
+  const [manualTrackerSecondaryWorker, setManualTrackerSecondaryWorker] = useState<{ key: string; operations: TrackerVirtualOperation[]; elapsedMs: number; lossLimitPercent: number } | null>(null);
+  useEffect(() => {
+    if (!showManualTracker || !secondaryReturnsTradingEnabled || !currentManualBackSignature) return;
+    const cached = manualTrackerSecondaryCacheRef.current.get(manualTrackerSecondaryComputationKey);
+    if (cached) {
+      setManualTrackerSecondaryWorker({ key: manualTrackerSecondaryComputationKey, ...cached });
+      return;
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void simulateManualTrackerInWorker({
+        bars: manualTrackerBackBars,
+        trackerPeriod: manualTrackerEffectivePeriod,
+        stopPercent: manualTrackerStopPercent,
+        targetPercent: manualTrackerTargetPercent,
+        leverage: manualTrackerLeverage,
+        secondaryReturnsEnabled: true,
+        secondaryTrackerPeriod: secondaryTrackerEffectivePeriod,
+        sslPeriod,
+      }).then(result => {
+        if (!active) return;
+        manualTrackerSecondaryCacheRef.current.set(manualTrackerSecondaryComputationKey, result);
+        while (manualTrackerSecondaryCacheRef.current.size > 24) {
+          manualTrackerSecondaryCacheRef.current.delete(manualTrackerSecondaryCacheRef.current.keys().next().value!);
+        }
+        setManualTrackerSecondaryWorker({ key: manualTrackerSecondaryComputationKey, ...result });
+      }).catch(error => {
+        if (active) console.error('manual_tracker_secondary_returns_calculation_failed', error);
+      });
+    }, 50);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [showManualTracker, secondaryReturnsTradingEnabled, currentManualBackSignature, manualTrackerSecondaryComputationKey, manualTrackerBackBars, manualTrackerEffectivePeriod, manualTrackerStopPercent, manualTrackerTargetPercent, manualTrackerLeverage, secondaryTrackerEffectivePeriod, sslPeriod]);
+  const manualTrackerComputation = useMemo(() => {
+    if (!secondaryReturnsTradingEnabled) return manualTrackerBaseComputation;
+    const cached = manualTrackerSecondaryCacheRef.current.get(manualTrackerSecondaryComputationKey);
+    if (cached) return { ...cached, source: 'SECONDARY' as const };
+    if (manualTrackerSecondaryWorker?.key === manualTrackerSecondaryComputationKey) {
+      return { operations: manualTrackerSecondaryWorker.operations, elapsedMs: manualTrackerSecondaryWorker.elapsedMs, lossLimitPercent: manualTrackerSecondaryWorker.lossLimitPercent, source: 'SECONDARY' as const };
+    }
+    const sameBackWindowKey = `${symbol}:${currentManualBackSignature}:tp=${manualTrackerTargetPercent.toFixed(8)}:secondary=`;
+    if (manualTrackerSecondaryWorker?.key.startsWith(sameBackWindowKey)) {
+      return { operations: manualTrackerSecondaryWorker.operations, elapsedMs: manualTrackerSecondaryWorker.elapsedMs, lossLimitPercent: manualTrackerSecondaryWorker.lossLimitPercent, source: 'SECONDARY_STALE' as const };
+    }
+    return { ...manualTrackerBaseComputation, source: 'SECONDARY_PENDING' as const };
+  }, [secondaryReturnsTradingEnabled, manualTrackerBaseComputation, manualTrackerSecondaryWorker, manualTrackerSecondaryComputationKey, symbol, currentManualBackSignature, manualTrackerTargetPercent]);
   const manualTrackerOperations = manualTrackerComputation.operations;
-  const manualTrackerRecalculating = showManualTracker
+  const manualTrackerBaseRecalculating = showManualTracker
     && !prefabricatedManualBackMatches
     && manualTrackerWorkerComputation?.key !== manualTrackerComputationKey
     && !manualTrackerComputationCacheRef.current.has(manualTrackerComputationKey);
+  const manualTrackerSecondaryRecalculating = showManualTracker && secondaryReturnsTradingEnabled
+    && manualTrackerSecondaryWorker?.key !== manualTrackerSecondaryComputationKey
+    && !manualTrackerSecondaryCacheRef.current.has(manualTrackerSecondaryComputationKey);
+  const manualTrackerRecalculating = secondaryReturnsTradingEnabled ? manualTrackerSecondaryRecalculating : manualTrackerBaseRecalculating;
   const manualScannerDisplayCacheRef = useRef(new Map<string, {
     combined: ManualScannerCombinedResult | null | undefined;
     bars: MarketBar[] | undefined;
@@ -5423,7 +5476,7 @@ function Workspace() {
     && selectedManualScannerResult.startTime === committedManualForwardStartTime
     && selectedManualScannerResult.finishTime === committedManualForwardCutTime,
   );
-  const manualBackDisplayOperations = selectedManualScanMatchesCurrent
+  const manualBackDisplayOperations = !secondaryReturnsTradingEnabled && selectedManualScanMatchesCurrent
     ? selectedManualScannerResult?.operationDetails ?? []
     : manualTrackerOperations;
   const manualBackClosedDisplayOperations = useMemo(
@@ -5432,47 +5485,17 @@ function Workspace() {
   );
   const secondaryReturnPoints = useMemo(() => {
     if (!showManualTracker || !manualTrackerBackBars.length) return [] as Array<{ time: number; price: number; comparisonTime: number; comparisonPrice: number; side: 'long' | 'short' }>;
-    const ssl = calculateSslChannel(manualTrackerBackBars, sslPeriod);
-    const points: Array<{ time: number; price: number; comparisonTime: number; comparisonPrice: number; side: 'long' | 'short' }> = [];
-    for (let index = secondaryTrackerEffectivePeriod; index < manualTrackerBackBars.length; index += 1) {
-      const bar = manualTrackerBackBars[index];
-      let priorBodyMax = Number.NEGATIVE_INFINITY;
-      let priorBodyMin = Number.POSITIVE_INFINITY;
-      let priorBodyMaxTime = 0;
-      let priorBodyMinTime = 0;
-      for (let previous = index - secondaryTrackerEffectivePeriod; previous < index; previous += 1) {
-        const previousBar = manualTrackerBackBars[previous];
-        if (previousBar.open >= priorBodyMax || previousBar.close >= priorBodyMax) {
-          priorBodyMax = Math.max(previousBar.open, previousBar.close);
-          priorBodyMaxTime = previousBar.time;
-        }
-        if (previousBar.open <= priorBodyMin || previousBar.close <= priorBodyMin) {
-          priorBodyMin = Math.min(previousBar.open, previousBar.close);
-          priorBodyMinTime = previousBar.time;
-        }
-      }
-      for (const operation of manualBackDisplayOperations) {
-        // Manual Tracker times are shifted one minute to show close fills;
-        // restrict markers to the interval in which that operation existed.
-        const displayOffset = manualTrackerComputation.source === 'COMBINED' || manualTrackerComputation.source === 'COMBINED_STALE' ? 0 : 60;
-        if (bar.time < operation.start.time - displayOffset || bar.time > operation.end.time - displayOffset) continue;
-        const oppositeSsl = ssl.regimeAge[index] > 0 && (operation.side === 'long' ? !ssl.bullish[index] : ssl.bullish[index]);
-        // During adverse SSL, LONG marks an upward return through the prior
-        // body maximum; SHORT mirrors it with a downward return below the prior
-        // body minimum. The current candle is deliberately excluded.
-        const returned = operation.side === 'long' ? bar.close > priorBodyMax : bar.close < priorBodyMin;
-        if (oppositeSsl && returned) points.push({
-          time: bar.time,
-          price: bar.close,
-          comparisonTime: operation.side === 'long' ? priorBodyMaxTime : priorBodyMinTime,
-          comparisonPrice: operation.side === 'long' ? priorBodyMax : priorBodyMin,
-          side: operation.side,
-        });
-        break;
-      }
-    }
-    return points;
-  }, [showManualTracker, manualTrackerBackBars, manualBackDisplayOperations, selectedManualScanMatchesCurrent, manualTrackerComputation.source, secondaryTrackerEffectivePeriod, sslPeriod]);
+    const events = calculateSecondaryReturnEvents(manualTrackerBackBars, secondaryTrackerEffectivePeriod, sslPeriod);
+    const hasSecondaryResult = manualTrackerComputation.source === 'SECONDARY' || manualTrackerComputation.source === 'SECONDARY_STALE';
+    const displayOffset = hasSecondaryResult ? 60 : manualTrackerBaseComputation.source === 'COMBINED' || manualTrackerBaseComputation.source === 'COMBINED_STALE' ? 0 : 60;
+    return events.flatMap(event => {
+      if (!event) return [];
+      const matchingOperation = manualBackDisplayOperations.find(operation => operation.side === event.side
+        && event.time >= operation.start.time - displayOffset
+        && event.time <= operation.end.time - displayOffset);
+      return matchingOperation ? [event] : [];
+    });
+  }, [showManualTracker, manualTrackerBackBars, manualBackDisplayOperations, selectedManualScanMatchesCurrent, manualTrackerBaseComputation.source, manualTrackerComputation.source, secondaryTrackerEffectivePeriod, sslPeriod]);
   const latestActiveTrackerBar = candleBarsRef.current[candleBarsRef.current.length - 1];
   const activeTrackerMark = broker === 'binance'
     ? binanceLivePriceRef.current?.symbol === symbol && Date.now() - binanceLivePriceRef.current.receivedAt <= 5_000 ? binanceLivePriceRef.current : null
@@ -5480,7 +5503,7 @@ function Workspace() {
   const currentManualForwardCutStudy = manualForwardCutStudy?.symbol === symbol ? manualForwardCutStudy : null;
   const currentManualForwardCutResult = currentManualForwardCutStudy?.result;
   const selectedManualCombinedScan = manualCombinedScanResultsBySymbol[symbol] ?? null;
-  const activeManualBackOperations = selectedManualScanMatchesCurrent
+  const activeManualBackOperations = !secondaryReturnsTradingEnabled && selectedManualScanMatchesCurrent
     ? selectedManualScannerResult?.operationDetails ?? []
     // A TP edit invalidates the prefabricated chip result. In that state the
     // visible Back tracker must use the worker simulation for the edited TP,
@@ -5493,7 +5516,8 @@ function Workspace() {
       ? currentManualForwardCutResult ?? null
       : null;
   const hasForwardCalibration = selectedManualScanMatchesCurrent || Boolean(currentManualForwardCutStudy && !currentManualForwardCutStudy.loading && currentManualForwardCutResult);
-  const manualTrackerDrawings: Drawing[] = showManualTracker && !selectedManualScanMatchesCurrent && manualTrackerComputation.source !== 'COMBINED_STALE' ? manualTrackerOperations.filter(operation => operation.closed).slice(-120).map(operation => ({
+  const showSecondaryManualDrawings = secondaryReturnsTradingEnabled && (manualTrackerComputation.source === 'SECONDARY' || manualTrackerComputation.source === 'SECONDARY_STALE');
+  const manualTrackerDrawings: Drawing[] = showManualTracker && (!selectedManualScanMatchesCurrent || showSecondaryManualDrawings) && manualTrackerComputation.source !== 'COMBINED_STALE' ? manualTrackerOperations.filter(operation => operation.closed).slice(-120).map(operation => ({
     id: `manual-${operation.id}`,
     symbol,
     type: operation.side,
@@ -6080,6 +6104,11 @@ function Workspace() {
   const manualTrackerLosses = manualTrackerClosed.filter(operation => operation.status === 'CLOSED - FAILED').length;
   const manualTrackerClosedPnl = manualTrackerClosed.reduce((sum, operation) => sum + operation.pnl, 0);
   const manualTrackerPnl = manualTrackerClosedPnl;
+  const manualTrackerBaselineClosed = manualTrackerBaseComputation.operations.filter(operation => operation.closed);
+  const manualTrackerBaselinePnl = manualTrackerBaselineClosed.reduce((sum, operation) => sum + operation.pnl, 0);
+  const manualTrackerBaselineBalance = manualTrackerBaselineClosed[manualTrackerBaselineClosed.length - 1]?.balanceAfter ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT + manualTrackerBaselinePnl;
+  const manualTrackerBaselineWins = manualTrackerBaselineClosed.filter(operation => operation.status === 'CLOSED - WIN').length;
+  const manualTrackerBaselineLosses = manualTrackerBaselineClosed.filter(operation => operation.status === 'CLOSED - FAILED').length;
   const manualCombinedRows = activeMarketSymbols.flatMap(candidate => {
     const result = manualCombinedScanResultsBySymbol[candidate.symbol];
     return result ? [{ ...result, symbol: candidate.symbol }] : [];
@@ -6168,7 +6197,9 @@ function Workspace() {
       <article className="manual-control-tile manual-control-limited" title="MINROE calculado en Back y congelado para Forward. Representa el tope porcentual de pérdida sobre el margen; solo ajusta PNL y balance, no modifica el patrón ni el momento de cierre del Tracker."><small>SL LIMITED · % DEL MARGEN</small><strong>{manualTrackerLossLimitPercent > 0 ? `−${manualTrackerLossLimitPercent.toFixed(2)}%` : '—'}</strong><em>{manualTrackerLossLimitPercent > 0 ? `−${(manualTrackerLossLimitPercent / manualTrackerLeverage).toFixed(3)}% precio · congelado en FWD` : 'Esperando operaciones Back'}</em></article>
       <article className="manual-control-tile manual-control-leverage"><small>LEVERAGE PREVIEW</small><strong>{manualTrackerLeverage.toFixed(1)}x</strong><em>Margen usado: 100% del balance</em></article>
       <article className="manual-control-tile manual-control-period"><small>N VELAS</small><input className="manual-period-indicator" aria-label="N de velas del Tracker Manual" title="N de velas del Tracker Manual · editable" type="number" min="4" max="20" step="1" value={manualTrackerPeriodDraft} onChange={event => setManualTrackerPeriodDraft(event.target.value)} onBlur={() => { setManualTrackerPeriod(manualTrackerEffectivePeriod); setManualTrackerPeriodDraft(String(manualTrackerEffectivePeriod)); localStorage.setItem('helloworld-manual-tracker-period', String(manualTrackerEffectivePeriod)); }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></article>
-      <article className="manual-control-tile manual-control-secondary-period"><small>SECONDARY RETURNS · N</small><input className="manual-period-indicator" aria-label="N de velas de Secondary Returns" title="Compara el cierre actual con el cierre de N velas atrás; recalcula los markers inmediatamente" type="number" min="1" max="100" step="1" value={secondaryTrackerPeriodDraft} onChange={event => setSecondaryTrackerPeriodDraft(event.target.value)} onBlur={() => { setSecondaryTrackerPeriod(secondaryTrackerEffectivePeriod); setSecondaryTrackerPeriodDraft(String(secondaryTrackerEffectivePeriod)); localStorage.setItem('helloworld-secondary-tracker-period', String(secondaryTrackerEffectivePeriod)); }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></article>
+      <article className="manual-control-tile manual-control-secondary-period"><small>SECONDARY RETURNS · N</small><input className="manual-period-indicator" aria-label="N de velas de Secondary Returns" title="Compara cada cierre con el máximo/mínimo de cuerpo de las N velas previas" type="number" min="1" max="100" step="1" value={secondaryTrackerPeriodDraft} onChange={event => setSecondaryTrackerPeriodDraft(event.target.value)} onBlur={() => { setSecondaryTrackerPeriod(secondaryTrackerEffectivePeriod); setSecondaryTrackerPeriodDraft(String(secondaryTrackerEffectivePeriod)); localStorage.setItem('helloworld-secondary-tracker-period', String(secondaryTrackerEffectivePeriod)); }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></article>
+      <article className={`manual-control-tile manual-control-secondary-mode ${secondaryReturnsTradingEnabled ? 'is-enabled' : ''}`}><small>SECONDARY RETURNS · OPERACIONES</small><button type="button" className="manual-extreme-points-toggle" aria-pressed={secondaryReturnsTradingEnabled} title="Al activarlo, la señal Secondary Returns cierra la operación actual al close de la vela; las aperturas siguientes siguen el Tracker normal" onClick={() => { const next = !secondaryReturnsTradingEnabled; setSecondaryReturnsTradingEnabled(next); localStorage.setItem('helloworld-secondary-returns-trading', String(next)); }}>{secondaryReturnsTradingEnabled ? '● ACTIVADO' : '○ DESACTIVADO'}</button></article>
+      <article className={`manual-control-tile manual-control-baseline ${manualTrackerBaselinePnl >= 0 ? 'profit-positive' : 'profit-negative'}`} title="Resultado base del Tracker Manual normal, sin usar Secondary Returns para cerrar operaciones. Permanece fijo como referencia al activar el modo Secondary Returns."><small>TRACKER BASE · BACK · {symbol}</small><strong>{manualTrackerBaseComputation.source === 'EMPTY' ? '—' : `${manualTrackerBaselinePnl >= 0 ? '+' : ''}${manualTrackerBaselinePnl.toFixed(4)} USDT`}</strong><em>{manualTrackerBaseRecalculating ? 'Recalculando base…' : `Balance ${manualTrackerBaselineBalance.toFixed(4)} · ${manualTrackerBaselineClosed.length} ops · ${manualTrackerBaselineWins}W/${manualTrackerBaselineLosses}L`}</em></article>
       <article className="manual-control-tile manual-control-extreme-points"><small>PUNTOS MAX/MIN ROE</small><button type="button" className={`manual-extreme-points-toggle ${showTrackerExtremePoints ? 'is-visible' : ''}`} aria-pressed={showTrackerExtremePoints} onClick={() => setShowTrackerExtremePoints(value => !value)}>{showTrackerExtremePoints ? '● VISIBLES' : '○ OCULTOS'}</button></article>
       <article className="manual-control-tile manual-control-ssl-period"><small>SSL PERIOD</small><input className="manual-period-indicator" aria-label="Periodo SSL" title="Periodo del indicador SSL · editable" type="number" min="1" max="100" step="1" value={sslPeriod} onChange={event => { const next = Math.max(1, Math.min(100, Math.round(Number(event.target.value) || 1))); setSslPeriod(next); localStorage.setItem('helloworld-ssl-period', String(next)); }} /></article>
       <article className={`manual-control-tile manual-control-scanner-result ${manualCombinedTotalForwardPnl > 0 ? 'profit-positive' : manualCombinedTotalForwardPnl < 0 ? 'profit-negative' : ''}`} title={`Suma del PNL Forward de ${manualCombinedForwardRows.length} símbolos; ventana Forward actual ${formatManualStudyDuration(manualForwardEvaluationHours)}.`}><small>SUMA DEL FORWARD · TODOS</small><strong>{manualCombinedForwardRows.length ? `${manualCombinedTotalForwardPnl >= 0 ? '+' : ''}${manualCombinedTotalForwardPnl.toFixed(2)} USDT` : '—'}</strong><em>{manualCombinedForwardRows.length}/{activeMarketSymbols.length} símbolos · ventana {formatManualStudyDuration(manualForwardEvaluationHours)}</em></article>
@@ -6183,7 +6214,7 @@ function Workspace() {
     </div>
   </section> : null;
   const manualBalancePanel = showManualTracker && broker === 'binance' && symbolHistoryReady ? <section className="manual-balance-panel" aria-label={`Curva de balance del Tracker Manual Back para ${symbol}`}>
-    <header><div><span>TRACKER MANUAL · BACK {formatManualStudyDuration(manualForwardBackHours)} · N {manualTrackerEffectivePeriod}</span><strong>BALANCE POR OPERACIÓN · {symbol}</strong></div><small>{selectedManualScanMatchesCurrent ? 'MISMO SCAN DEL CHIP · ' : ''}TP {manualTrackerTargetPercent.toFixed(2)}% · BASE 100 USDT · {manualBackClosedDisplayOperations.length} OPS{manualTrackerRecalculating && <i className="manual-tracker-recalculating" role="status"> · RECALCULANDO TP</i>}</small></header>
+    <header><div><span>TRACKER MANUAL · BACK {formatManualStudyDuration(manualForwardBackHours)} · N {manualTrackerEffectivePeriod}</span><strong>BALANCE POR OPERACIÓN · {symbol}</strong></div><small>{selectedManualScanMatchesCurrent && !secondaryReturnsTradingEnabled ? 'MISMO SCAN DEL CHIP · ' : secondaryReturnsTradingEnabled ? 'SECONDARY RETURNS · ' : ''}TP {manualTrackerTargetPercent.toFixed(2)}% · BASE 100 USDT · {manualBackClosedDisplayOperations.length} OPS{manualTrackerRecalculating && <i className="manual-tracker-recalculating" role="status"> · RECALCULANDO TRACKER</i>}</small></header>
     {manualBackClosedDisplayOperations.length > 0
       ? <ManualBalanceEquityChart key={`${symbol}:${manualBackCurveSignature ?? 'tracker'}:${committedManualForwardStartTime}:${committedManualForwardCutTime}`} operations={manualBackClosedDisplayOperations} />
       : <p className="manual-balance-message">El tramo Back todavía no tiene operaciones cerradas.</p>}
