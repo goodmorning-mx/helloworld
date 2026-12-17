@@ -24,6 +24,7 @@ import {
 import { analyzeManualTrackerInWorker, simulateManualTrackerInWorker } from './manualTrackerWorkerClient';
 import { calculateManualTpPareto, calculateManualTpPeakDurationDistributions, findManualTpAggregateBalancePeak, findManualTpPeakBand, type ManualTpPeakDurationRow } from './manualTpPeakDistribution';
 import { MANUAL_TRACKER_INITIAL_BALANCE_USDT } from './manualTrackerEngine';
+import { findManualMaximumDrawdown } from './manualDrawdown';
 import type {
   ManualScanArtifact,
   ManualScannerCombinedResult,
@@ -283,6 +284,13 @@ const ManualBalanceEquityChart = memo(function ManualBalanceEquityChart({ operat
   const xForIndex = (index: number) => padding.left + (index / Math.max(1, values.length - 1)) * plotWidth;
   const yForBalance = (balance: number) => padding.top + ((maxBalance - balance) / (maxBalance - minBalance)) * plotHeight;
   const linePoints = values.map((balance, index) => `${xForIndex(index).toFixed(2)},${yForBalance(balance).toFixed(2)}`).join(' ');
+  const maxDrawdown = findManualMaximumDrawdown(operations);
+  const maxDrawdownPoints = maxDrawdown
+    ? values.slice(maxDrawdown.startIndex, maxDrawdown.endIndex + 2).map((balance, offset) => {
+      const index = maxDrawdown.startIndex + offset;
+      return `${xForIndex(index).toFixed(2)},${yForBalance(balance).toFixed(2)}`;
+    }).join(' ')
+    : '';
   const finalBalance = values[values.length - 1] ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT;
   const balanceClass = finalBalance >= MANUAL_TRACKER_INITIAL_BALANCE_USDT ? 'is-positive' : 'is-negative';
   const handleHover = (event: PointerEvent<SVGSVGElement>) => {
@@ -321,7 +329,12 @@ const ManualBalanceEquityChart = memo(function ManualBalanceEquityChart({ operat
       })}
       <line x1={padding.left} y1={yForBalance(MANUAL_TRACKER_INITIAL_BALANCE_USDT)} x2={width - padding.right} y2={yForBalance(MANUAL_TRACKER_INITIAL_BALANCE_USDT)} className="manual-balance-equity-initial-guide" />
       <polyline points={linePoints} className={`manual-balance-equity-line ${balanceClass}`} />
+      {maxDrawdown && <polyline points={maxDrawdownPoints} className="manual-balance-equity-max-drawdown" aria-label={`Max drawdown −${maxDrawdown.amount.toFixed(4)} USDT`} />}
       {values.map((balance, index) => <circle key={`balance-equity-point-${index}`} cx={xForIndex(index)} cy={yForBalance(balance)} r={index === 0 ? 3.5 : 2} className={`manual-balance-equity-point ${index ? operations[index - 1]?.status === 'CLOSED - WIN' ? 'is-win' : 'is-loss' : 'is-initial'}`} />)}
+      {maxDrawdown && <g className="manual-balance-equity-max-drawdown-markers" pointerEvents="none">
+        <circle cx={xForIndex(maxDrawdown.startIndex)} cy={yForBalance(values[maxDrawdown.startIndex])} r="5" />
+        <circle cx={xForIndex(maxDrawdown.endIndex + 1)} cy={yForBalance(values[maxDrawdown.endIndex + 1])} r="5" />
+      </g>}
       {hovered && <><line x1={xForIndex(hovered.index)} y1={padding.top} x2={xForIndex(hovered.index)} y2={height - padding.bottom} className="manual-balance-equity-hover-guide" /><circle cx={xForIndex(hovered.index)} cy={yForBalance(hovered.balance)} r="5" className="manual-balance-equity-hover-point" /></>}
       <text x={padding.left} y={height - 8} textAnchor="start" className="manual-balance-equity-axis-label">INICIO · 100</text>
       <text x={width - padding.right} y={height - 8} textAnchor="end" className="manual-balance-equity-axis-label">{operations.length} OPS</text>
@@ -331,8 +344,9 @@ const ManualBalanceEquityChart = memo(function ManualBalanceEquityChart({ operat
       <strong>{hovered.operation ? `OPERACIÓN ${hovered.index} · ${hovered.operation.side.toUpperCase()}` : 'BALANCE INICIAL'}</strong>
       {hovered.operation && <span>Cierre <b>{new Date(hovered.operation.end.time * 1000).toLocaleString('es-MX', { timeZone: 'America/Cancun', hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short' })}</b></span>}
       <span>Balance al cierre <b>{hovered.balance.toFixed(4)} USDT</b></span>
+      {maxDrawdown && hovered.index >= maxDrawdown.startIndex && hovered.index <= maxDrawdown.endIndex + 1 && <span>Tramo Max DD <b>−{maxDrawdown.amount.toFixed(4)} USDT</b></span>}
     </div>}
-    <div className="manual-balance-equity-legend"><span><i className={`manual-balance-equity-legend-line ${balanceClass}`} /> Balance</span><span><i className="manual-balance-equity-legend-initial" /> Base {MANUAL_TRACKER_INITIAL_BALANCE_USDT.toFixed(2)} USDT</span><small>{operations.length} operaciones cerradas · Back</small></div>
+    <div className="manual-balance-equity-legend"><span><i className={`manual-balance-equity-legend-line ${balanceClass}`} /> Balance</span>{maxDrawdown && <span><i className="manual-balance-equity-legend-drawdown" /> Max DD −{maxDrawdown.amount.toFixed(2)} USDT</span>}<span><i className="manual-balance-equity-legend-initial" /> Base {MANUAL_TRACKER_INITIAL_BALANCE_USDT.toFixed(2)} USDT</span><small>{operations.length} operaciones cerradas · Back</small></div>
   </div>;
 });
 
@@ -6142,6 +6156,10 @@ function Workspace() {
   const manualControlOperations = manualTrackerClosed.length;
   const manualControlWins = manualTrackerWins;
   const manualControlLosses = manualTrackerLosses;
+  const manualBackMaximumDrawdown = useMemo(
+    () => findManualMaximumDrawdown(manualBackClosedDisplayOperations),
+    [manualBackClosedDisplayOperations],
+  );
   const selectedManualForwardSource = selectedManualScanMatchesCurrent
     ? (selectedManualScannerResult?.source === 'COMBINED' ? selectedManualCombinedScan : null)
     : currentManualForwardCutResult ?? selectedManualCombinedScan;
@@ -6222,6 +6240,7 @@ function Workspace() {
       <article className="manual-control-tile manual-control-tp"><small>TP OBJETIVO</small><div className="manual-target-control"><button type="button" aria-label="Bajar TP en 0.05 puntos porcentuales" title="Bajar TP 0.05%" disabled={manualTrackerTargetPercent <= .05} onClick={() => stepManualTrackerTarget(-1)}>−</button><input className="manual-target-input" type="number" aria-label="TP del Tracker Manual en porcentaje" title="Escribe el TP manualmente (0.05% a 20%)" min="0.05" max="20" step="0.01" value={manualTrackerTargetDraft} onChange={event => changeManualTrackerTargetDraft(event.target.value)} onBlur={commitManualTrackerTarget} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /><span className="manual-target-percent">%</span><button type="button" aria-label="Subir TP en 0.05 puntos porcentuales" title="Subir TP 0.05%" disabled={manualTrackerTargetPercent >= 20} onClick={() => stepManualTrackerTarget(1)}>+</button><button type="button" className="manual-optimal-tp-button" aria-label={`Restablecer TP óptimo para ${symbol}`} title={manualTrackerOptimalTargetsBySymbol[symbol] == null ? 'Ejecuta SCAN TP + FORWARD para guardar el TP optimizado de este símbolo' : `Restaurar TP óptimo de ${symbol}: ${manualTrackerOptimalTargetsBySymbol[symbol].toFixed(2)}%`} disabled={manualTrackerOptimalTargetsBySymbol[symbol] == null} onClick={restoreManualTrackerOptimalTarget}>↺</button></div></article>
       <article className={`manual-control-tile manual-control-scanner-result ${selectedSymbolScannerBack == null ? '' : 'profit-positive'}`} title="Máximo PNL realizado en Back desde el balance inicial de 100 USDT; mismo valor que muestra el chip del símbolo"><small>MAX BACK · {selectedManualBackScan ? formatManualStudyDuration((selectedManualBackScan.cutTime - selectedManualBackScan.startTime) / 3600) : formatManualStudyDuration(manualForwardBackHours)} · {symbol}</small><strong>{selectedSymbolScannerBack == null ? '—' : `+${selectedSymbolScannerBack.toFixed(2)} USDT`}</strong><em>{selectedManualBackScan ? selectedManualBackScan.calibrationOperations > 0 ? 'Mismo máximo que el chip' : 'Sin operaciones cerradas en Back' : 'Ejecuta Scan TP · Back'}</em></article>
       <article className="manual-control-tile manual-control-result" title={`Suma de operaciones cerradas del Tracker Back ${formatManualStudyDuration(manualForwardBackHours)} entre Start y Finish, con TP ${manualTrackerTargetPercent.toFixed(2)}% y N ${manualTrackerEffectivePeriod}.`}><small>SUMA DEL SÍMBOLO · BACK · {symbol}</small><strong className={manualControlPnl >= 0 ? 'tracker-stat-win' : 'tracker-stat-loss'}>{manualControlPnl >= 0 ? '+' : ''}{manualControlPnl.toFixed(4)} USDT</strong><em>Balance {manualControlBalance.toFixed(4)} · {manualControlOperations} ops · {manualControlWins}W/{manualControlLosses}L · {manualControlOperations ? `${(manualControlWins / manualControlOperations * 100).toFixed(1)}% win` : '—'}</em></article>
+      <article className="manual-control-tile manual-control-max-drawdown" title="Mayor suma de pérdidas realizadas consecutivas en Tracker Back. El tramo está resaltado en naranja en la curva de balance."><small>MAX DRAWDOWN · BACK</small><strong>{manualBackMaximumDrawdown ? `−${manualBackMaximumDrawdown.amount.toFixed(4)} USDT` : '—'}</strong><em>{manualBackMaximumDrawdown ? `−${manualBackMaximumDrawdown.percent.toFixed(2)}% · ${manualBackMaximumDrawdown.operationCount} pérdidas seguidas` : 'Sin pérdidas consecutivas'}</em></article>
       <article className="manual-control-tile manual-control-forward-sum" title={`Suma de ${manualForwardTrackerOperations.length} operaciones cerradas del Tracker Forward para ${symbol}.`}><small>SUMA DEL FORWARD · {symbol}</small><strong>{manualForwardTrackerPnlReady ? `${manualForwardTrackerPnl >= 0 ? '+' : ''}${manualForwardTrackerPnl.toFixed(4)} USDT` : '—'}</strong><em>{manualForwardTrackerPnlReady ? `${manualForwardTrackerOperations.length} ops · base 100 USDT` : 'Ejecuta Scan TP · Back + Forward'}</em></article>
       <article className="manual-control-tile manual-control-back-max" title={`Máximo balance/equity realizado en Back de ${symbol}, incluyendo la base inicial de 100 USDT.`}><small>BALANCE MÁXIMO · BACK</small><strong>{manualBackPeakOperations.length || selectedManualBackScan?.calibrationOperations === 0 ? `${manualBackPeakBalance.toFixed(4)} USDT` : '—'}</strong><em>{manualBackPeakOperations.length ? `Pico · ${manualBackPeakOperations.length} ops · base 100` : 'Sin operaciones Back'}</em></article>
       <article className="manual-control-tile manual-control-forward-max" title={`Máximo balance/equity alcanzado en el Forward de ${symbol}, contando el balance inicial de 100 USDT.`}><small>BALANCE MÁXIMO · FORWARD</small><strong>{manualForwardTrackerPnlReady ? `${manualForwardTrackerMaxBalance.toFixed(4)} USDT` : '—'}</strong><em>{manualForwardTrackerPnlReady ? `Pico · ${manualForwardTrackerOperations.length} ops · base 100` : 'Ejecuta Scan TP · Back + Forward'}</em></article>
