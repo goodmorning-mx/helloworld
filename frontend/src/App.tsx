@@ -3750,10 +3750,8 @@ function Workspace() {
     ) => {
       if (!chart || !series || data.length === 0) return;
       const logicalRange = chart.timeScale().getVisibleLogicalRange();
-      const priceRange = chart.priceScale('right').getVisibleRange();
       series.setData(data);
       if (logicalRange) chart.timeScale().setVisibleLogicalRange(logicalRange);
-      if (priceRange) chart.priceScale('right').setVisibleRange(priceRange);
     };
 
     const entryBars = renderBars(candleBarsRef.current, MAX_ENTRY_RENDER_BARS);
