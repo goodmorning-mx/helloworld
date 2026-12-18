@@ -57,6 +57,17 @@ export type ManualTrackerCutResult = {
   status: 'READY' | 'NOT_ENOUGH_HISTORY' | 'NO_CALIBRATION_OPERATIONS' | 'NO_FORWARD_OPERATIONS' | 'SCAN_ERROR';
 };
 export type ManualTpEquityPoint = { targetPercent: number; equity: number; maxBalance: number; minBalance: number; pnl: number; operations: number; wins: number; losses: number };
+export type ManualAtrTpFactorPoint = {
+  factor: number;
+  equity: number;
+  maxBalance: number;
+  minBalance: number;
+  pnl: number;
+  operations: number;
+  wins: number;
+  losses: number;
+  averageTargetPercent: number;
+};
 export type ManualScannerDisplayResult = {
   source: 'MANUAL' | 'COMBINED'; pnl: number; maxPnl: number; maxBalance: number; targetPercent: number;
   operations: number; wins: number; losses: number; bars: number; lossLimitPercent?: number;
@@ -265,6 +276,7 @@ export function runTrackerVisualSimulation(
   lossLimitRoePercent?: number,
   precomputedSignals?: Array<ReturnType<typeof calculateTrackerSignal>>,
   secondaryReturnEvents?: Array<SecondaryReturnEvent | null>,
+  targetPercentByIndex?: number[],
 ): TrackerVirtualOperation[] {
   // In live mode the last candle can still be forming, so leave it out. During
   // replay every candle is historical/closed and must be evaluated immediately.
@@ -294,7 +306,12 @@ export function runTrackerVisualSimulation(
     const direction = side === 'long' ? 1 : -1;
     const stopPrice = price * (1 - direction * stopDistance);
     const id = `tracker-visual-${time}-${side}`;
-    const operationTargetPercent = openTargetOverride?.id === id ? Math.abs(openTargetOverride.targetPercent) : Math.abs(targetPercent);
+    const indexedTarget = targetPercentByIndex?.[index];
+    const operationTargetPercent = openTargetOverride?.id === id
+      ? Math.abs(openTargetOverride.targetPercent)
+      : Number.isFinite(indexedTarget)
+        ? Math.max(.05, Math.min(20, Math.abs(Number(indexedTarget))))
+        : Math.abs(targetPercent);
     const targetPrice = price * (1 + direction * operationTargetPercent / 100);
     const point = extremePoint(time, price, price, side, notional);
     awaitingFirstPostEntryCandle.add(id);
@@ -383,6 +400,82 @@ export function runTrackerVisualSimulation(
 }
 
 export const MANUAL_TRACKER_TP_STEP_PERCENT = 0.05;
+export const MANUAL_ATR_TP_FACTOR_STEP = 0.25;
+export const MANUAL_ATR_TP_MAX_FACTOR = 20;
+
+/** Wilder-style ATR, normalized by each candle close and expressed in percent. */
+export function calculateAtrPercentSeries(
+  bars: Array<{ high: number; low: number; close: number }>,
+  period: number,
+): Array<number | null> {
+  const length = Math.max(1, Math.min(500, Math.round(period)));
+  const result: Array<number | null> = Array(bars.length).fill(null);
+  let seedTotal = 0;
+  let seedCount = 0;
+  let atr: number | null = null;
+  for (let index = 0; index < bars.length; index += 1) {
+    const bar = bars[index];
+    if (!(bar.close > 0) || !Number.isFinite(bar.high) || !Number.isFinite(bar.low)) continue;
+    const previousClose = index > 0 && bars[index - 1].close > 0 ? bars[index - 1].close : bar.close;
+    const trueRange = Math.max(bar.high - bar.low, Math.abs(bar.high - previousClose), Math.abs(bar.low - previousClose));
+    if (!Number.isFinite(trueRange)) continue;
+    if (atr == null) {
+      seedTotal += trueRange;
+      seedCount += 1;
+      if (seedCount === length) atr = seedTotal / length;
+    } else {
+      atr = (atr * (length - 1) + trueRange) / length;
+    }
+    if (atr != null) result[index] = atr / bar.close * 100;
+  }
+  return result;
+}
+
+export async function calculateManualAtrTpFactorCurve(
+  bars: Array<{ time: number; open: number; high: number; low: number; close: number }>,
+  trackerPeriod: number,
+  atrPeriod: number,
+  stopPercent: number,
+  leverage: number,
+  secondaryReturnEvents?: Array<SecondaryReturnEvent | null>,
+  isCancelled: () => boolean = () => false,
+): Promise<ManualAtrTpFactorPoint[]> {
+  const atrPercent = calculateAtrPercentSeries(bars, atrPeriod);
+  const levels = calculateTrackerLevels(bars, trackerPeriod);
+  const signals = bars.map((bar, index) => calculateTrackerSignal(bar.close, levels[index] ?? null));
+  const firstUsableIndex = Math.max(1, Math.round(trackerPeriod), Math.max(1, Math.round(atrPeriod)) - 1);
+  const points: ManualAtrTpFactorPoint[] = [];
+  const candidateCount = Math.round(MANUAL_ATR_TP_MAX_FACTOR / MANUAL_ATR_TP_FACTOR_STEP);
+  for (let step = 1; step <= candidateCount; step += 1) {
+    if (isCancelled()) return points;
+    const factor = Number((step * MANUAL_ATR_TP_FACTOR_STEP).toFixed(2));
+    // ATR is known at the signal candle close. Its TP is frozen at entry for
+    // that operation, so later volatility cannot move the goalposts.
+    const targetPercentByIndex = atrPercent.map(value => value == null ? Number.NaN : value * factor);
+    const rawOperations = runTrackerVisualSimulation(
+      bars, trackerPeriod, stopPercent, .05, MANUAL_TRACKER_INITIAL_BALANCE_USDT, 100, leverage,
+      true, null, levels, true, firstUsableIndex, undefined, signals, secondaryReturnEvents, targetPercentByIndex,
+    ).filter(operation => operation.closed);
+    const lossLimit = findBestTrackerLossLimit(rawOperations, stopPercent).limit;
+    const operations = runTrackerVisualSimulation(
+      bars, trackerPeriod, stopPercent, .05, MANUAL_TRACKER_INITIAL_BALANCE_USDT, 100, leverage,
+      true, null, levels, true, firstUsableIndex, lossLimit, signals, secondaryReturnEvents, targetPercentByIndex,
+    ).filter(operation => operation.closed);
+    const equity = operations[operations.length - 1]?.balanceAfter ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT;
+    const maxBalance = Math.max(MANUAL_TRACKER_INITIAL_BALANCE_USDT, ...operations.map(operation => operation.balanceAfter ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT));
+    const minBalance = Math.min(MANUAL_TRACKER_INITIAL_BALANCE_USDT, ...operations.map(operation => operation.balanceAfter ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT));
+    const intendedTargets = operations.map(operation => Math.abs((operation.target.price - operation.start.price) / operation.start.price * 100));
+    points.push({
+      factor, equity, maxBalance, minBalance, pnl: equity - MANUAL_TRACKER_INITIAL_BALANCE_USDT,
+      operations: operations.length,
+      wins: operations.filter(operation => operation.status === 'CLOSED - WIN').length,
+      losses: operations.filter(operation => operation.status === 'CLOSED - FAILED').length,
+      averageTargetPercent: intendedTargets.length ? intendedTargets.reduce((sum, value) => sum + value, 0) / intendedTargets.length : 0,
+    });
+    if (step % 8 === 0) await new Promise<void>(resolve => setTimeout(resolve, 0));
+  }
+  return points;
+}
 
 export async function calculateManualTrackerTpEquityCurve(
   bars: Array<{ time: number; open: number; high: number; low: number; close: number }>,

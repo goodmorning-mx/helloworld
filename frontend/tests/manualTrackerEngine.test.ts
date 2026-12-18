@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { calculateTrackerLevels, calculateTrackerSignal } from '../src/indicators.ts';
-import { calculateSecondaryReturnEvents, MANUAL_TRACKER_TP_STEP_PERCENT, optimizeManualTrackerTarget, runTrackerVisualSimulation } from '../src/manualTrackerEngine.ts';
+import { calculateAtrPercentSeries, calculateManualAtrTpFactorCurve, calculateSecondaryReturnEvents, MANUAL_ATR_TP_FACTOR_STEP, MANUAL_ATR_TP_MAX_FACTOR, MANUAL_TRACKER_TP_STEP_PERCENT, optimizeManualTrackerTarget, runTrackerVisualSimulation } from '../src/manualTrackerEngine.ts';
 
 const makeBars = (count: number) => Array.from({ length: count }, (_, index) => {
   const close = 100 + Math.sin(index / 3.8) * 2.8 + Math.sin(index / 11) * 3.4 + index * 0.018;
@@ -111,4 +111,35 @@ test('TP optimization reports the maximum compounded balance for every 0.05% can
   );
   assert.equal(result.targetPercent, maximum.targetPercent);
   assert.equal(result.pnl, maximum.pnl);
+});
+
+test('ATR% uses Wilder true range and is normalized by the candle close', () => {
+  const bars = [
+    { high: 102, low: 99, close: 100 },
+    { high: 104, low: 100, close: 102 },
+    { high: 103, low: 100, close: 101 },
+  ];
+  const result = calculateAtrPercentSeries(bars, 2);
+
+  assert.equal(result[0], null);
+  assert.ok(Math.abs((result[1] ?? 0) - (3.5 / 102 * 100)) < 1e-10);
+  assert.ok(Math.abs((result[2] ?? 0) - (3.25 / 101 * 100)) < 1e-10);
+});
+
+test('ATR% series is causal and unchanged by candles added after the sampled point', () => {
+  const bars = makeBars(80);
+  const complete = calculateAtrPercentSeries(bars, 14);
+  const prefix = calculateAtrPercentSeries(bars.slice(0, 48), 14);
+  assert.deepEqual(complete.slice(0, prefix.length), prefix);
+});
+
+test('ATR TP factor study evaluates a bounded factor grid and compounds on independent Back equity', async () => {
+  const points = await calculateManualAtrTpFactorCurve(makeBars(150), 6, 5, 0.2, 8);
+
+  assert.equal(points.length, MANUAL_ATR_TP_MAX_FACTOR / MANUAL_ATR_TP_FACTOR_STEP);
+  assert.equal(points[0].factor, MANUAL_ATR_TP_FACTOR_STEP);
+  assert.equal(points[points.length - 1].factor, MANUAL_ATR_TP_MAX_FACTOR);
+  assert.ok(points.every(point => Number.isFinite(point.equity) && Number.isFinite(point.maxBalance) && point.maxBalance >= 100));
+  assert.ok(points[0].averageTargetPercent > 0);
+  assert.ok(points[points.length - 1].averageTargetPercent >= points[0].averageTargetPercent);
 });

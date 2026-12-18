@@ -1,5 +1,5 @@
 import type { MarketBar } from './marketData';
-import type { ManualTpEquityPoint, ManualTrackerCutResult, TrackerVirtualOperation } from './manualTrackerEngine';
+import type { ManualAtrTpFactorPoint, ManualTpEquityPoint, ManualTrackerCutResult, TrackerVirtualOperation } from './manualTrackerEngine';
 
 type AnalyzeRequest = {
   type: 'analyze';
@@ -28,10 +28,24 @@ type SimulateRequest = {
   sslPeriod?: number;
 };
 
-export type ManualTrackerWorkerRequest = AnalyzeRequest | SimulateRequest;
+type AtrTpFactorCurveRequest = {
+  type: 'atr-tp-factor-curve';
+  id: number;
+  bars: MarketBar[];
+  trackerPeriod: number;
+  atrPeriod: number;
+  stopPercent: number;
+  leverage: number;
+  secondaryReturnsEnabled?: boolean;
+  secondaryTrackerPeriod?: number;
+  sslPeriod?: number;
+};
+
+export type ManualTrackerWorkerRequest = AnalyzeRequest | SimulateRequest | AtrTpFactorCurveRequest;
 export type ManualTrackerWorkerResponse =
   | { id: number; ok: true; result: ManualTrackerCutResult }
   | { id: number; ok: true; result: { operations: TrackerVirtualOperation[]; lossLimitPercent: number; elapsedMs: number } }
+  | { id: number; ok: true; result: { points: ManualAtrTpFactorPoint[]; elapsedMs: number } }
   | { id: number; ok: false; error: string };
 
 type PendingRequest = {
@@ -94,4 +108,8 @@ export function analyzeManualTrackerInWorker(request: Omit<AnalyzeRequest, 'id' 
 
 export function simulateManualTrackerInWorker(request: Omit<SimulateRequest, 'id' | 'type'>): Promise<{ operations: TrackerVirtualOperation[]; lossLimitPercent: number; elapsedMs: number }> {
   return send<{ operations: TrackerVirtualOperation[]; lossLimitPercent: number; elapsedMs: number }, SimulateRequest>({ type: 'simulate', ...request });
+}
+
+export function calculateManualAtrTpFactorCurveInWorker(request: Omit<AtrTpFactorCurveRequest, 'id' | 'type'>): Promise<{ points: ManualAtrTpFactorPoint[]; elapsedMs: number }> {
+  return send<{ points: ManualAtrTpFactorPoint[]; elapsedMs: number }, AtrTpFactorCurveRequest>({ type: 'atr-tp-factor-curve', ...request });
 }
