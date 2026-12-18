@@ -26,6 +26,7 @@ let cacheCleanup: Promise<void> | null = null;
 let cacheCleanupLastRunAt = 0;
 let cacheCleanupTimer: number | null = null;
 let memoryCacheLastPruneAt = 0;
+let databaseConnection: Promise<IDBDatabase> | null = null;
 
 export type MarketCacheScope = 'live' | 'history';
 
@@ -107,8 +108,6 @@ function scheduleCacheCleanup() {
         await pruneStoredCache(database);
       } catch {
         // Retry on the next interval; stale rows are filtered on read meanwhile.
-      } finally {
-        database.close();
       }
     }).catch(() => undefined);
   }, CACHE_CLEANUP_INTERVAL_MS);
@@ -161,11 +160,9 @@ export function preloadRecentBars(symbol: string, interval: string, loader: (cac
 }
 
 function openDatabase(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    if (!('indexedDB' in window)) {
-      reject(new Error('IndexedDB no está disponible'));
-      return;
-    }
+  if (databaseConnection) return databaseConnection;
+  if (!('indexedDB' in window)) return Promise.reject(new Error('IndexedDB no está disponible'));
+  databaseConnection = new Promise((resolve, reject) => {
     const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
     request.onupgradeneeded = () => {
       const database = request.result;
@@ -194,11 +191,19 @@ function openDatabase(): Promise<IDBDatabase> {
       };
     };
     request.onsuccess = () => {
+      request.result.onversionchange = () => {
+        request.result.close();
+        databaseConnection = null;
+      };
       scheduleCacheCleanup();
       resolve(request.result);
     };
-    request.onerror = () => reject(request.error ?? new Error('No se pudo abrir el cache OHLC'));
+    request.onerror = () => {
+      databaseConnection = null;
+      reject(request.error ?? new Error('No se pudo abrir el cache OHLC'));
+    };
   });
+  return databaseConnection;
 }
 
 type CachedAnalysisRecord<T> = { savedAt: number; value: T };
@@ -208,17 +213,13 @@ type CachedAnalysisRecord<T> = { savedAt: number; value: T };
 export async function readCachedAnalysis<T>(key: string, maxAgeMs: number): Promise<T | null> {
   try {
     const database = await openDatabase();
-    try {
-      const record = await new Promise<CachedAnalysisRecord<T> | undefined>((resolve, reject) => {
-        const request = database.transaction(ANALYSIS_STORE_NAME, 'readonly').objectStore(ANALYSIS_STORE_NAME).get(key);
-        request.onsuccess = () => resolve(request.result as CachedAnalysisRecord<T> | undefined);
-        request.onerror = () => reject(request.error ?? new Error('No se pudo leer el cache del análisis'));
-      });
-      if (!record || !Number.isFinite(record.savedAt) || Date.now() - record.savedAt > maxAgeMs) return null;
-      return record.value;
-    } finally {
-      database.close();
-    }
+    const record = await new Promise<CachedAnalysisRecord<T> | undefined>((resolve, reject) => {
+      const request = database.transaction(ANALYSIS_STORE_NAME, 'readonly').objectStore(ANALYSIS_STORE_NAME).get(key);
+      request.onsuccess = () => resolve(request.result as CachedAnalysisRecord<T> | undefined);
+      request.onerror = () => reject(request.error ?? new Error('No se pudo leer el cache del análisis'));
+    });
+    if (!record || !Number.isFinite(record.savedAt) || Date.now() - record.savedAt > maxAgeMs) return null;
+    return record.value;
   } catch {
     return null;
   }
@@ -227,17 +228,13 @@ export async function readCachedAnalysis<T>(key: string, maxAgeMs: number): Prom
 export async function cacheAnalysis<T>(key: string, value: T): Promise<void> {
   try {
     const database = await openDatabase();
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const transaction = database.transaction(ANALYSIS_STORE_NAME, 'readwrite');
-        transaction.objectStore(ANALYSIS_STORE_NAME).put({ savedAt: Date.now(), value } satisfies CachedAnalysisRecord<T>, key);
-        transaction.oncomplete = () => resolve();
-        transaction.onerror = () => reject(transaction.error ?? new Error('No se pudo guardar el cache del análisis'));
-        transaction.onabort = () => reject(transaction.error ?? new Error('Se canceló el guardado del análisis'));
-      });
-    } finally {
-      database.close();
-    }
+    await new Promise<void>((resolve, reject) => {
+      const transaction = database.transaction(ANALYSIS_STORE_NAME, 'readwrite');
+      transaction.objectStore(ANALYSIS_STORE_NAME).put({ savedAt: Date.now(), value } satisfies CachedAnalysisRecord<T>, key);
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error ?? new Error('No se pudo guardar el cache del análisis'));
+      transaction.onabort = () => reject(transaction.error ?? new Error('Se canceló el guardado del análisis'));
+    });
   } catch {
     // Persisted analysis is an optimization; the scan remains usable if IDB is unavailable.
   }
@@ -256,35 +253,31 @@ export async function readCachedBars(symbol: string, interval: string, scope: Ma
   }
   try {
     const database = await openDatabase();
-    try {
-      await pruneStoredCache(database);
-      const retained = await new Promise<MarketBar[]>((resolve, reject) => {
-        if (scope === 'history') {
-          const request = database.transaction(LEGACY_STORE_NAME, 'readonly').objectStore(LEGACY_STORE_NAME).get(key);
-          request.onsuccess = () => resolve((Array.isArray(request.result) ? request.result as MarketBar[] : []).filter(bar => Number.isFinite(bar.time) && bar.time >= cutoff));
-          request.onerror = () => reject(request.error ?? new Error('No se pudo leer el cache OHLC'));
+    await pruneStoredCache(database);
+    const retained = await new Promise<MarketBar[]>((resolve, reject) => {
+      if (scope === 'history') {
+        const request = database.transaction(LEGACY_STORE_NAME, 'readonly').objectStore(LEGACY_STORE_NAME).get(key);
+        request.onsuccess = () => resolve((Array.isArray(request.result) ? request.result as MarketBar[] : []).filter(bar => Number.isFinite(bar.time) && bar.time >= cutoff));
+        request.onerror = () => reject(request.error ?? new Error('No se pudo leer el cache OHLC'));
+        return;
+      }
+      const range = IDBKeyRange.bound([key, Number.MIN_SAFE_INTEGER], [key, Number.MAX_SAFE_INTEGER]);
+      const request = database.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).openCursor(range);
+      const bars: MarketBar[] = [];
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) {
+          resolve(bars);
           return;
         }
-        const range = IDBKeyRange.bound([key, Number.MIN_SAFE_INTEGER], [key, Number.MAX_SAFE_INTEGER]);
-        const request = database.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).openCursor(range);
-        const bars: MarketBar[] = [];
-        request.onsuccess = () => {
-          const cursor = request.result;
-          if (!cursor) {
-            resolve(bars);
-            return;
-          }
-          const bar = cursor.value as MarketBar;
-          if (Number.isFinite(bar.time) && bar.time >= cutoff) bars.push(bar);
-          cursor.continue();
-        };
-        request.onerror = () => reject(request.error ?? new Error('No se pudo leer el cache OHLC'));
-      });
-      memoryCache.set(key, retained);
-      return retained;
-    } finally {
-      database.close();
-    }
+        const bar = cursor.value as MarketBar;
+        if (Number.isFinite(bar.time) && bar.time >= cutoff) bars.push(bar);
+        cursor.continue();
+      };
+      request.onerror = () => reject(request.error ?? new Error('No se pudo leer el cache OHLC'));
+    });
+    memoryCache.set(key, retained);
+    return retained;
   } catch {
     return [];
   }
@@ -306,17 +299,13 @@ export async function cacheBars(symbol: string, interval: string, incoming: Mark
       void (async () => {
         try {
           const database = await openDatabase();
-          try {
-            await new Promise<void>((resolve, reject) => {
-              const transaction = database.transaction(LEGACY_STORE_NAME, 'readwrite');
-              const request = transaction.objectStore(LEGACY_STORE_NAME).put(memoryCache.get(key) ?? [], key);
-              transaction.oncomplete = () => resolve();
-              transaction.onerror = () => reject(transaction.error ?? new Error('No se pudo escribir el cache OHLC'));
-              request.onerror = () => reject(request.error ?? new Error('No se pudo escribir el cache OHLC'));
-            });
-          } finally {
-            database.close();
-          }
+          await new Promise<void>((resolve, reject) => {
+            const transaction = database.transaction(LEGACY_STORE_NAME, 'readwrite');
+            const request = transaction.objectStore(LEGACY_STORE_NAME).put(memoryCache.get(key) ?? [], key);
+            transaction.oncomplete = () => resolve();
+            transaction.onerror = () => reject(transaction.error ?? new Error('No se pudo escribir el cache OHLC'));
+            request.onerror = () => reject(request.error ?? new Error('No se pudo escribir el cache OHLC'));
+          });
         } catch {
           // Charts must continue to work when browser storage is unavailable.
         }
@@ -384,28 +373,24 @@ export async function cacheBars(symbol: string, interval: string, incoming: Mark
     void (async () => {
       try {
         const database = await openDatabase();
+        const writes = pendingWrites.get(key);
+        if (!writes?.size) return;
+        pendingWrites.set(key, new Map());
         try {
-          const writes = pendingWrites.get(key);
-          if (!writes?.size) return;
-          pendingWrites.set(key, new Map());
-          try {
-            await new Promise<void>((resolve, reject) => {
-              const transaction = database.transaction(STORE_NAME, 'readwrite');
-              const store = transaction.objectStore(STORE_NAME);
-              for (const bar of writes.values()) store.put(bar, [key, bar.time]);
-              transaction.oncomplete = () => resolve();
-              transaction.onerror = () => reject(transaction.error ?? new Error('No se pudo escribir el cache OHLC'));
-              transaction.onabort = () => reject(transaction.error ?? new Error('Se canceló la escritura del cache OHLC'));
-            });
-            if (pendingWrites.get(key)?.size === 0) pendingWrites.delete(key);
-          } catch (error) {
-            const retry = pendingWrites.get(key) ?? new Map<number, MarketBar>();
-            for (const [time, bar] of writes) if (!retry.has(time)) retry.set(time, bar);
-            pendingWrites.set(key, retry);
-            throw error;
-          }
-        } finally {
-          database.close();
+          await new Promise<void>((resolve, reject) => {
+            const transaction = database.transaction(STORE_NAME, 'readwrite');
+            const store = transaction.objectStore(STORE_NAME);
+            for (const bar of writes.values()) store.put(bar, [key, bar.time]);
+            transaction.oncomplete = () => resolve();
+            transaction.onerror = () => reject(transaction.error ?? new Error('No se pudo escribir el cache OHLC'));
+            transaction.onabort = () => reject(transaction.error ?? new Error('Se canceló la escritura del cache OHLC'));
+          });
+          if (pendingWrites.get(key)?.size === 0) pendingWrites.delete(key);
+        } catch (error) {
+          const retry = pendingWrites.get(key) ?? new Map<number, MarketBar>();
+          for (const [time, bar] of writes) if (!retry.has(time)) retry.set(time, bar);
+          pendingWrites.set(key, retry);
+          throw error;
         }
       } catch {
         // Charts must continue to work when browser storage is unavailable.
