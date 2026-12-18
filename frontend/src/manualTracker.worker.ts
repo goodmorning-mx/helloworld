@@ -1,5 +1,6 @@
 import {
   analyzeManualTrackerForwardAtCut,
+  calculateManualAtrTpFactorCurve,
   calculateSecondaryReturnEvents,
   findBestTrackerLossLimit,
   MANUAL_TRACKER_INITIAL_BALANCE_USDT,
@@ -34,6 +35,22 @@ scope.onmessage = async (event: MessageEvent<ManualTrackerWorkerRequest>) => {
     }
 
     const startedAt = performance.now();
+    if (request.type === 'atr-tp-factor-curve') {
+      const secondaryReturnEvents = request.secondaryReturnsEnabled
+        ? calculateSecondaryReturnEvents(request.bars, request.secondaryTrackerPeriod ?? 5, request.sslPeriod ?? 9)
+        : undefined;
+      const points = await calculateManualAtrTpFactorCurve(
+        request.bars,
+        request.trackerPeriod,
+        request.atrPeriod,
+        request.stopPercent,
+        request.leverage,
+        secondaryReturnEvents,
+      );
+      scope.postMessage({ id: request.id, ok: true, result: { points, elapsedMs: performance.now() - startedAt } } satisfies ManualTrackerWorkerResponse);
+      return;
+    }
+
     const levels = calculateTrackerLevels(request.bars, request.trackerPeriod);
     const signals = request.bars.map((bar, index) => calculateTrackerSignal(bar.close, levels[index] ?? null));
     const secondaryReturnEvents = request.secondaryReturnsEnabled
