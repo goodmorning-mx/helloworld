@@ -2556,21 +2556,26 @@ function Workspace() {
                   .slice(-minimumBars);
                 const cachedBarsAreFresh = cachedClosedBars.length >= minimumBars
                   && cachedClosedBars[cachedClosedBars.length - 1]?.time >= lastClosedCandleTime;
-                let bars: MarketBar[];
-                if (cachedBarsAreFresh) {
-                  bars = cachedClosedBars;
-                } else {
-                  const payload = await fetchJson<{ bars?: Array<MarketBar & { closed?: boolean }> }>(`${apiUrl}/market/binance/candles/${encodeURIComponent(candidate.symbol)}?interval=1m&limit=${isCombinedScan ? 1001 : 481}`, {
-                    headers: auth.accessToken ? { Authorization: `Bearer ${auth.accessToken}` } : {},
-                    credentials: 'include',
-                  });
-                  bars = (Array.isArray(payload.bars) ? payload.bars : [])
-                    .filter(bar => bar.closed !== false && bar.time <= lastClosedCandleTime && Number.isFinite(bar.time) && Number.isFinite(bar.open) && Number.isFinite(bar.high) && Number.isFinite(bar.low) && Number.isFinite(bar.close))
-                    .slice(-minimumBars)
-                    .map(({ time, open, high, low, close }) => ({ time, open, high, low, close }));
+                let bars: MarketBar[] = cachedClosedBars;
+                if (!cachedBarsAreFresh) {
+                  try {
+                    const payload = await fetchJson<{ bars?: Array<MarketBar & { closed?: boolean }> }>(`${apiUrl}/market/binance/candles/${encodeURIComponent(candidate.symbol)}?interval=1m&limit=${isCombinedScan ? 1001 : 481}`, {
+                      headers: auth.accessToken ? { Authorization: `Bearer ${auth.accessToken}` } : {},
+                      credentials: 'include',
+                    });
+                    const fetchedBars = (Array.isArray(payload.bars) ? payload.bars : [])
+                      .filter(bar => bar.closed !== false && bar.time <= lastClosedCandleTime && Number.isFinite(bar.time) && Number.isFinite(bar.open) && Number.isFinite(bar.high) && Number.isFinite(bar.low) && Number.isFinite(bar.close))
+                      .slice(-minimumBars)
+                      .map(({ time, open, high, low, close }) => ({ time, open, high, low, close }));
+                    // Keep the local snapshot visible when a slow/failed request
+                    // cannot refresh it. An empty response must never erase usable data.
+                    if (fetchedBars.length > 0) bars = fetchedBars;
+                  } catch (error) {
+                    if (cachedClosedBars.length === 0) throw error;
+                  }
                 }
                 if (!bars.length) throw new Error(`No hay velas cerradas para ${candidate.symbol}.`);
-                if (!cachedBarsAreFresh) await cacheBars(candidate.symbol, '1m', bars);
+                if (!cachedBarsAreFresh && bars !== cachedClosedBars) await cacheBars(candidate.symbol, '1m', bars);
                 loadedBarsBySymbol[candidate.symbol] = bars;
               } catch (error) {
                 failedSymbols.push({ symbol: candidate.symbol, message: error instanceof Error ? error.message : 'Error de red' });
@@ -2582,7 +2587,10 @@ function Workspace() {
             }
           };
           await Promise.all(Array.from({ length: Math.min(4, savedUniverse.length) }, () => worker()));
-          if (active) setManualScannerBarsBySymbol(loadedBarsBySymbol);
+          if (active) setManualScannerBarsBySymbol(current => ({
+            ...current,
+            ...Object.fromEntries(Object.entries(loadedBarsBySymbol).filter(([, bars]) => bars.length > 0)),
+          }));
           if (active && manualScanMode === 'manual' && manualScanTargetForRun != null) {
             setManualScanAppliedTargetPercent(manualScanTargetForRun);
             localStorage.setItem('helloworld-manual-scan-applied-tp-percent', String(manualScanTargetForRun));
@@ -2655,7 +2663,9 @@ function Workspace() {
                   } satisfies ManualScanArtifact);
                 } catch (error) {
                   failedSymbols.push({ symbol: candidate.symbol, message: error instanceof Error ? error.message : 'Falló el cálculo Back/Forward' });
-                  if (active) setManualCombinedScanResultsBySymbol(current => ({ ...current, [candidate.symbol]: emptyManualScannerCombinedResult(candidate.symbol, Number(bars[startIndex]?.time ?? requestedWindow.startTime), Number(bars[finishIndex]?.time ?? requestedWindow.finishTime), 'SCAN_ERROR') }));
+                  if (active) setManualCombinedScanResultsBySymbol(current => current[candidate.symbol] && current[candidate.symbol].status !== 'SCAN_ERROR'
+                    ? current
+                    : ({ ...current, [candidate.symbol]: emptyManualScannerCombinedResult(candidate.symbol, Number(bars[startIndex]?.time ?? requestedWindow.startTime), Number(bars[finishIndex]?.time ?? requestedWindow.finishTime), 'SCAN_ERROR') }));
                   completedCombined.push(candidate.symbol);
                   if (active) setScannerAnalysisProgress({ completed: completedCombined.length, total: savedUniverse.length, phase: 'BACK/FWD', currentSymbol: undefined, completedSymbols: [...completedCombined] });
                   return;
@@ -2667,10 +2677,10 @@ function Workspace() {
                 if (active) setManualCombinedScanResultsBySymbol(current => ({ ...current, [candidate.symbol]: combined }));
               } else if (bars.length <= manualTrackerEffectivePeriod) {
                 if (!failedSymbols.some(failure => failure.symbol === candidate.symbol)) skippedSymbols.push(`${candidate.symbol} (historial insuficiente para N=${manualTrackerEffectivePeriod})`);
-                if (active) setManualCombinedScanResultsBySymbol(current => ({ ...current, [candidate.symbol]: emptyManualScannerCombinedResult(candidate.symbol, requestedWindow.startTime, requestedWindow.finishTime, failedSymbols.some(failure => failure.symbol === candidate.symbol) ? 'SCAN_ERROR' : 'NOT_ENOUGH_HISTORY') }));
+                if (active) setManualCombinedScanResultsBySymbol(current => current[candidate.symbol] ? current : ({ ...current, [candidate.symbol]: emptyManualScannerCombinedResult(candidate.symbol, requestedWindow.startTime, requestedWindow.finishTime, failedSymbols.some(failure => failure.symbol === candidate.symbol) ? 'SCAN_ERROR' : 'NOT_ENOUGH_HISTORY') }));
               } else {
                 skippedSymbols.push(`${candidate.symbol} (marcadores Back fuera del historial o ventana demasiado corta)`);
-                if (active) setManualCombinedScanResultsBySymbol(current => ({ ...current, [candidate.symbol]: emptyManualScannerCombinedResult(candidate.symbol, requestedWindow.startTime, requestedWindow.finishTime, 'NOT_ENOUGH_HISTORY') }));
+                if (active) setManualCombinedScanResultsBySymbol(current => current[candidate.symbol] ? current : ({ ...current, [candidate.symbol]: emptyManualScannerCombinedResult(candidate.symbol, requestedWindow.startTime, requestedWindow.finishTime, 'NOT_ENOUGH_HISTORY') }));
               }
               completedCombined.push(candidate.symbol);
               if (active) setScannerAnalysisProgress({ completed: completedCombined.length, total: savedUniverse.length, phase: 'BACK/FWD', currentSymbol: undefined, completedSymbols: [...completedCombined] });
@@ -2767,6 +2777,65 @@ function Workspace() {
     void restoreManualScanCache();
     return () => { active = false; };
   }, [showManualTracker, broker, activeMarketLoading, activeMarketSymbols]);
+
+  // Hydrate the selected chart directly from IndexedDB. This path deliberately
+  // does not wait for the server's saved scanner universe: a slow connection
+  // should not hide a symbol's already-prefabricated Tracker figures.
+  useEffect(() => {
+    if (!showManualTracker || broker !== 'binance' || !symbol) return;
+    let active = true;
+    const restoreSelectedManualArtifact = async () => {
+      const [artifactV2, artifactV1, combined, compact, cachedBars] = await Promise.all([
+        readCachedAnalysis<ManualScanArtifact>(`manual-scan-artifact-v2:${symbol}`, Number.MAX_SAFE_INTEGER),
+        readCachedAnalysis<ManualScanArtifact>(`manual-scan-artifact-v1:${symbol}`, Number.MAX_SAFE_INTEGER),
+        readCachedAnalysis<{ signature: string; result: ManualScannerCombinedResult }>(`manual-tp-forward-v5:${symbol}`, Number.MAX_SAFE_INTEGER),
+        readCachedAnalysis<{ result: ManualScannerDisplayResult }>(`manual-scanner-result-v2:${symbol}`, Number.MAX_SAFE_INTEGER),
+        readCachedBars(symbol, '1m'),
+      ]);
+      if (!active) return;
+      const artifact = artifactV2 ?? artifactV1;
+      const usableArtifact = Boolean(artifact
+        && [1, 2, 3].includes(artifact.schemaVersion)
+        && artifact.symbol === symbol
+        && artifact.result?.symbol === symbol
+        && Array.isArray(artifact.bars)
+        && artifact.bars.length > 0);
+      const selectedBars = usableArtifact ? artifact!.bars : cachedBars;
+      const selectedResult = usableArtifact ? artifact!.result : combined?.result;
+      if (selectedBars.length) {
+        setManualScannerBarsBySymbol(current => current[symbol]?.length ? current : { ...current, [symbol]: selectedBars });
+        // The artifact contains the exact scan candles, so hydrate an empty
+        // or partial selected chart directly instead of waiting for the
+        // delayed OHLC-cache write or another candle request.
+        if (candleBarsRef.current.length < selectedBars.length && chartRef.current && candlesRef.current) {
+          const artifactBars = selectedBars.map(bar => ({ time: Number(bar.time) as UTCTimestamp, open: Number(bar.open), high: Number(bar.high), low: Number(bar.low), close: Number(bar.close) }));
+          const parsed = candleBarsRef.current.length
+            ? mergeBars(artifactBars, candleBarsRef.current)
+            : artifactBars;
+          candleBarsRef.current = parsed;
+          candleDataRef.current = parsed.map(({ time, close }) => ({ time, close }));
+          const visibleBars = renderBars(parsed, MAX_ENTRY_RENDER_BARS);
+          if (showHeikinAshiRef.current) {
+            entryHeikinAshiBarsRef.current = calculateHeikinAshi(visibleBars) as LiveBar[];
+            candlesRef.current.setData(entryHeikinAshiBarsRef.current);
+          } else candlesRef.current.setData(visibleBars);
+          applyDefaultChartViewport(chartRef.current, visibleBars, ENTRY_VIEWPORT_DEFAULTS.bars, ENTRY_VIEWPORT_DEFAULTS.futureBars, ENTRY_VIEWPORT_DEFAULTS.yBelow, ENTRY_VIEWPORT_DEFAULTS.yAbove);
+          syncViewportSnapshot(chartRef.current, visibleBars, setEntryViewportSnapshot);
+          setReplayStartTime(Number(parsed[parsed.length - 1]?.time) || null);
+          setSymbolHistoryReady(true);
+          setTrackerRevision(value => value + 1);
+        }
+      }
+      if (selectedResult?.symbol === symbol && selectedResult.status !== 'SCAN_ERROR') {
+        setManualCombinedScanResultsBySymbol(current => current[symbol] ? current : { ...current, [symbol]: selectedResult });
+      }
+      if (compact?.result?.source === 'MANUAL' && Number.isFinite(compact.result.maxBalance) && Number.isFinite(compact.result.maxPnl)) {
+        setManualScannerCachedResultsBySymbol(current => current[symbol] ? current : { ...current, [symbol]: compact.result });
+      }
+    };
+    void restoreSelectedManualArtifact().catch(() => undefined);
+    return () => { active = false; };
+  }, [showManualTracker, broker, symbol]);
 
   useEffect(() => {
     setSymbolHistoryReady(false);
