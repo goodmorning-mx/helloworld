@@ -1500,7 +1500,12 @@ async def binance_scanner_analysis(
             with profile.measure("shared_candles_read_or_append"):
                 try:
                     history = await binance_candle_service.recent(
-                        symbol, "1m", safe_limit, closed_only=True,
+                        # Fetch a small history cushion before applying the
+                        # exact rolling-time boundary below. Requesting only
+                        # safe_limit can leave the first minutes outside the
+                        # split window when the shared cache is offset by a
+                        # forming candle or has just been hydrated.
+                        symbol, "1m", min(1500, safe_limit + 120), closed_only=True,
                     )
                     bars = [
                         {key: bar[key] for key in ("time", "open", "high", "low", "close")}

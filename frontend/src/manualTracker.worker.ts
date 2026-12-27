@@ -29,6 +29,7 @@ scope.onmessage = async (event: MessageEvent<ManualTrackerWorkerRequest>) => {
         request.leverage,
         () => false,
         request.frozenFit,
+        request.deferWinningCloseToFiveMinuteBoundary,
       );
       scope.postMessage({ id: request.id, ok: true, result } satisfies ManualTrackerWorkerResponse);
       return;
@@ -46,6 +47,8 @@ scope.onmessage = async (event: MessageEvent<ManualTrackerWorkerRequest>) => {
         request.stopPercent,
         request.leverage,
         secondaryReturnEvents,
+        undefined,
+        request.deferWinningCloseToFiveMinuteBoundary,
       );
       scope.postMessage({ id: request.id, ok: true, result: { points, elapsedMs: performance.now() - startedAt } } satisfies ManualTrackerWorkerResponse);
       return;
@@ -72,6 +75,8 @@ scope.onmessage = async (event: MessageEvent<ManualTrackerWorkerRequest>) => {
       undefined,
       signals,
       secondaryReturnEvents,
+      undefined,
+      request.deferWinningCloseToFiveMinuteBoundary,
     ).filter(operation => operation.closed);
     const lossLimitPercent = findBestTrackerLossLimit(rawOperations, request.stopPercent).limit;
     const operations = runTrackerVisualSimulation(
@@ -90,6 +95,8 @@ scope.onmessage = async (event: MessageEvent<ManualTrackerWorkerRequest>) => {
       lossLimitPercent,
       signals,
       secondaryReturnEvents,
+      undefined,
+      request.deferWinningCloseToFiveMinuteBoundary,
     ).filter(operation => operation.closed).map(operation => ({
       ...operation,
       start: { ...operation.start, time: operation.start.time + 60 },

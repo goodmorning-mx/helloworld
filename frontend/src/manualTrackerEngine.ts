@@ -79,6 +79,7 @@ export type ManualScannerCombinedResult = ManualTrackerCutResult & {
   startTime: number;
   forwardStartTime: number;
   forwardEndTime: number;
+  deferWinningCloseToFiveMinuteBoundary?: boolean;
 };
 export type ManualScanArtifact = {
   schemaVersion: 1 | 2 | 3;
@@ -126,7 +127,7 @@ export function emptyManualScannerCombinedResult(
 
 export function manualCombinedCacheSignature(
   bars: MarketBar[],
-  parameters: { startIndex: number; cutIndex: number; forwardStartIndex: number; forwardEndIndex: number; period: number; stop: number; leverage: number },
+  parameters: { startIndex: number; cutIndex: number; forwardStartIndex: number; forwardEndIndex: number; period: number; stop: number; leverage: number; deferWinningCloseToFiveMinuteBoundary?: boolean },
 ) {
   // Two independent 32-bit rolling hashes make a compact IndexedDB key while
   // covering every candle value used by both the fit and forward simulation.
@@ -139,7 +140,11 @@ export function manualCombinedCacheSignature(
       second = Math.imul(second ^ (code + index), 0x85ebca6b);
     }
   };
-  mix(JSON.stringify(parameters));
+  // Keep the long-established signature unchanged while the option is off.
+  const signatureParameters = parameters.deferWinningCloseToFiveMinuteBoundary
+    ? parameters
+    : { ...parameters, deferWinningCloseToFiveMinuteBoundary: undefined };
+  mix(JSON.stringify(signatureParameters));
   for (const bar of bars) mix(`${bar.time},${bar.open},${bar.high},${bar.low},${bar.close};`);
   return `${(first >>> 0).toString(16)}-${(second >>> 0).toString(16)}-${bars.length}`;
 }
@@ -277,6 +282,7 @@ export function runTrackerVisualSimulation(
   precomputedSignals?: Array<ReturnType<typeof calculateTrackerSignal>>,
   secondaryReturnEvents?: Array<SecondaryReturnEvent | null>,
   targetPercentByIndex?: number[],
+  deferWinningCloseToFiveMinuteBoundary = false,
 ): TrackerVirtualOperation[] {
   // In live mode the last candle can still be forming, so leave it out. During
   // replay every candle is historical/closed and must be evaluated immediately.
@@ -285,6 +291,8 @@ export function runTrackerVisualSimulation(
   const operations: TrackerVirtualOperation[] = [];
   const awaitingFirstPostEntryCandle = new Set<string>();
   let openOperation: TrackerVirtualOperation | null = null;
+  let pendingFiveMinuteWinBoundary: number | null = null;
+  let pendingFiveMinuteWinReason: 'TP' | 'SECONDARY_RETURN' | null = null;
   let balance = Math.max(0, initialBalance);
   const stopDistance = Math.max(Math.abs(stopPercent) / 100, 0.000001);
   const bodyAveragePercent = (index: number) => {
@@ -353,7 +361,36 @@ export function runTrackerVisualSimulation(
       // A TP is only a WIN after the close also reaches the opposite Tracker
       // side: LONG needs H1/H2, SHORT needs L1/L2.
       const reason = rawReason === 'TP' && (!signal || (openOperation.side === 'long' ? signal.side !== 'short' : signal.side !== 'long')) ? null : rawReason;
-      const exitReason: 'TP' | 'SL' | 'SECONDARY_RETURN' | null = reason ?? (secondaryReturnEvents?.[index]?.side === openOperation.side ? 'SECONDARY_RETURN' : null);
+      const secondaryReturnReason: 'SECONDARY_RETURN' | null = secondaryReturnEvents?.[index]?.side === openOperation.side ? 'SECONDARY_RETURN' : null;
+      let exitReason: 'TP' | 'SL' | 'SECONDARY_RETURN' | null = reason ?? secondaryReturnReason;
+      const secondaryGrossPnl = closeRoe * openOperation.notional;
+      const secondaryNetPnl = secondaryGrossPnl - tradingCosts('binance', openOperation.notional).total;
+      const currentExitIsWin = exitReason === 'TP' || (exitReason === 'SECONDARY_RETURN' && secondaryNetPnl > 0);
+      const candleCloseTime = Number(bar.time) + 60;
+      if (deferWinningCloseToFiveMinuteBoundary) {
+        if (pendingFiveMinuteWinBoundary != null) {
+          const immediateLoss = reason === 'SL' || (exitReason === 'SECONDARY_RETURN' && secondaryNetPnl <= 0);
+          if (immediateLoss) {
+            pendingFiveMinuteWinBoundary = null;
+            pendingFiveMinuteWinReason = null;
+          } else if (candleCloseTime >= pendingFiveMinuteWinBoundary) {
+            // The win signal is latched until the containing 5m candle closes;
+            // execution uses that candle's final 1m close price.
+            exitReason = pendingFiveMinuteWinReason;
+            pendingFiveMinuteWinBoundary = null;
+            pendingFiveMinuteWinReason = null;
+          } else {
+            exitReason = null;
+          }
+        } else if (currentExitIsWin) {
+          const fiveMinuteBoundary = (Math.floor(Number(bar.time) / 300) + 1) * 300;
+          if (candleCloseTime < fiveMinuteBoundary) {
+            pendingFiveMinuteWinBoundary = fiveMinuteBoundary;
+            pendingFiveMinuteWinReason = exitReason as 'TP' | 'SECONDARY_RETURN';
+            exitReason = null;
+          }
+        }
+      }
       if (exitReason) {
         // The operation is filled and closed at the completed candle close,
         // never at the projected intrabar SL/TP level.
@@ -369,6 +406,8 @@ export function runTrackerVisualSimulation(
         const closedOperation = { ...openOperation, end: { time: Number(bar.time), price: exitPrice }, closed: true, closeReason: exitReason, status: isWin ? 'CLOSED - WIN' as const : 'CLOSED - FAILED' as const, rawStatus: isWin ? 'CLOSED - WIN' as const : 'CLOSED - FAILED' as const, limited, limitedStopRoePercent: limited ? Math.abs(lossLimitRoePercent) : undefined, pnl, fees, balanceAfter: balance, resultRoePercent: limited ? -Math.abs(lossLimitRoePercent) : closeRoe * Math.max(1, leverage) * 100, bodyAveragePercentAtClose: bodyAveragePercent(index), finalTargetPercent: Math.abs(closeRoe * 100), finalTargetRoePercent: Math.abs(closeRoe * Math.max(1, leverage) * 100) };
         operations.push(closedOperation);
         openOperation = null;
+        pendingFiveMinuteWinBoundary = null;
+        pendingFiveMinuteWinReason = null;
         if (exitReason === 'TP') {
           // A WIN reverses immediately at this candle's closing price. The
           // next position is still virtual and remains the only open one.
@@ -439,6 +478,7 @@ export async function calculateManualAtrTpFactorCurve(
   leverage: number,
   secondaryReturnEvents?: Array<SecondaryReturnEvent | null>,
   isCancelled: () => boolean = () => false,
+  deferWinningCloseToFiveMinuteBoundary = false,
 ): Promise<ManualAtrTpFactorPoint[]> {
   const atrPercent = calculateAtrPercentSeries(bars, atrPeriod);
   const levels = calculateTrackerLevels(bars, trackerPeriod);
@@ -454,12 +494,12 @@ export async function calculateManualAtrTpFactorCurve(
     const targetPercentByIndex = atrPercent.map(value => value == null ? Number.NaN : value * factor);
     const rawOperations = runTrackerVisualSimulation(
       bars, trackerPeriod, stopPercent, .05, MANUAL_TRACKER_INITIAL_BALANCE_USDT, 100, leverage,
-      true, null, levels, true, firstUsableIndex, undefined, signals, secondaryReturnEvents, targetPercentByIndex,
+      true, null, levels, true, firstUsableIndex, undefined, signals, secondaryReturnEvents, targetPercentByIndex, deferWinningCloseToFiveMinuteBoundary,
     ).filter(operation => operation.closed);
     const lossLimit = findBestTrackerLossLimit(rawOperations, stopPercent).limit;
     const operations = runTrackerVisualSimulation(
       bars, trackerPeriod, stopPercent, .05, MANUAL_TRACKER_INITIAL_BALANCE_USDT, 100, leverage,
-      true, null, levels, true, firstUsableIndex, lossLimit, signals, secondaryReturnEvents, targetPercentByIndex,
+      true, null, levels, true, firstUsableIndex, lossLimit, signals, secondaryReturnEvents, targetPercentByIndex, deferWinningCloseToFiveMinuteBoundary,
     ).filter(operation => operation.closed);
     const equity = operations[operations.length - 1]?.balanceAfter ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT;
     const maxBalance = Math.max(MANUAL_TRACKER_INITIAL_BALANCE_USDT, ...operations.map(operation => operation.balanceAfter ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT));
@@ -483,6 +523,7 @@ export async function calculateManualTrackerTpEquityCurve(
   stopPercent: number,
   leverage: number,
   isCancelled: () => boolean = () => false,
+  deferWinningCloseToFiveMinuteBoundary = false,
 ): Promise<ManualTpEquityPoint[]> {
   const levels = calculateTrackerLevels(bars, trackerPeriod);
   const signals = bars.map((bar, index) => calculateTrackerSignal(bar.close, levels[index] ?? null));
@@ -506,12 +547,15 @@ export async function calculateManualTrackerTpEquityCurve(
       undefined,
       undefined,
       signals,
+      undefined,
+      undefined,
+      deferWinningCloseToFiveMinuteBoundary,
     ).filter(operation => operation.closed);
     const limit = findBestTrackerLossLimit(rawOperations, stopPercent).limit;
     const operations = runTrackerVisualSimulation(
       bars, trackerPeriod, stopPercent, targetPercent, MANUAL_TRACKER_INITIAL_BALANCE_USDT, 100, leverage,
       true, null, levels, true, Math.max(1, Math.round(trackerPeriod)), limit,
-      signals,
+      signals, undefined, undefined, deferWinningCloseToFiveMinuteBoundary,
     ).filter(operation => operation.closed);
     const pnl = operations.reduce((total, operation) => total + operation.pnl, 0);
     const maxBalance = Math.max(
@@ -543,8 +587,9 @@ export async function optimizeManualTrackerTarget(
   stopPercent: number,
   leverage: number,
   isCancelled: () => boolean = () => false,
+  deferWinningCloseToFiveMinuteBoundary = false,
 ): Promise<{ targetPercent: number | null; pnl: number | null; curve: ManualTpEquityPoint[] }> {
-  const points = await calculateManualTrackerTpEquityCurve(bars, trackerPeriod, stopPercent, leverage, isCancelled);
+  const points = await calculateManualTrackerTpEquityCurve(bars, trackerPeriod, stopPercent, leverage, isCancelled, deferWinningCloseToFiveMinuteBoundary);
   let best: ManualTpEquityPoint | null = null;
   for (const point of points) {
     if (!point.operations) continue;
@@ -565,6 +610,7 @@ export async function analyzeManualTrackerForwardAtCut(
   leverage: number,
   isCancelled: () => boolean,
   frozenFit?: { targetPercent: number; pnl: number; curve?: ManualTpEquityPoint[] },
+  deferWinningCloseToFiveMinuteBoundary = false,
 ): Promise<ManualTrackerCutResult> {
   const cutTime = Number(bars[cutIndex]?.time ?? 0);
   const empty: ManualTrackerCutResult = {
@@ -592,8 +638,8 @@ export async function analyzeManualTrackerForwardAtCut(
   if (startIndex < 0 || cutIndex <= startIndex || cutIndex >= bars.length || cutIndex - startIndex + 1 <= trackerPeriod || forwardStartIndex < cutIndex || forwardEndIndex < forwardStartIndex || forwardEndIndex >= bars.length) return empty;
 
   const calibrationBars = bars.slice(startIndex, cutIndex + 1);
-  const optimized = frozenFit ?? await optimizeManualTrackerTarget(calibrationBars, trackerPeriod, stopPercent, leverage, isCancelled);
-  const curve = optimized.curve ?? await calculateManualTrackerTpEquityCurve(calibrationBars, trackerPeriod, stopPercent, leverage, isCancelled);
+  const optimized = frozenFit ?? await optimizeManualTrackerTarget(calibrationBars, trackerPeriod, stopPercent, leverage, isCancelled, deferWinningCloseToFiveMinuteBoundary);
+  const curve = optimized.curve ?? await calculateManualTrackerTpEquityCurve(calibrationBars, trackerPeriod, stopPercent, leverage, isCancelled, deferWinningCloseToFiveMinuteBoundary);
   const curveSignature = manualCombinedCacheSignature(calibrationBars, {
     startIndex: 0,
     cutIndex: calibrationBars.length - 1,
@@ -602,6 +648,7 @@ export async function analyzeManualTrackerForwardAtCut(
     period: trackerPeriod,
     stop: stopPercent,
     leverage,
+    deferWinningCloseToFiveMinuteBoundary,
   });
   if (isCancelled()) return empty;
   if (optimized.targetPercent == null || optimized.pnl == null) return { ...empty, calibrationTpEquityCurve: curve, calibrationCurveSignature: curveSignature, status: 'NO_CALIBRATION_OPERATIONS' };
@@ -622,12 +669,16 @@ export async function analyzeManualTrackerForwardAtCut(
     undefined,
     undefined,
     calibrationSignals,
+    undefined,
+    undefined,
+    deferWinningCloseToFiveMinuteBoundary,
   ).filter(operation => operation.closed);
   if (!rawCalibrationOperations.length) return { ...empty, calibrationTpEquityCurve: curve, calibrationCurveSignature: curveSignature, status: 'NO_CALIBRATION_OPERATIONS' };
   const lossLimitPercent = findBestTrackerLossLimit(rawCalibrationOperations, stopPercent).limit;
   const calibrationOperations = runTrackerVisualSimulation(
     calibrationBars, trackerPeriod, stopPercent, optimized.targetPercent, MANUAL_TRACKER_INITIAL_BALANCE_USDT,
     100, leverage, true, null, calibrationLevels, true, Math.max(1, Math.round(trackerPeriod)), lossLimitPercent, calibrationSignals,
+    undefined, undefined, deferWinningCloseToFiveMinuteBoundary,
   ).filter(operation => operation.closed);
   const calibrationFinalBalance = calibrationOperations[calibrationOperations.length - 1]?.balanceAfter
     ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT + calibrationOperations.reduce((total, operation) => total + operation.pnl, 0);
@@ -650,6 +701,9 @@ export async function analyzeManualTrackerForwardAtCut(
     forwardStartIndex + 1,
     lossLimitPercent,
     signals,
+    undefined,
+    undefined,
+    deferWinningCloseToFiveMinuteBoundary,
   ).filter(operation => operation.closed);
   const forwardWins = forwardOperations.filter(operation => operation.status === 'CLOSED - WIN').length;
   const forwardLosses = forwardOperations.filter(operation => operation.status === 'CLOSED - FAILED').length;

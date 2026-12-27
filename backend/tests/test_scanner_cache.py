@@ -137,7 +137,9 @@ def test_scanner_endpoint_fetches_only_new_closed_candles(monkeypatch) -> None:
 
     first, second, third, fourth = asyncio.run(scenario())
     assert len(service_calls) == 4
-    assert all(call == ("BTCUSDT", "1m", 120, True) for call in service_calls)
+    # The endpoint requests a 120-candle cushion so rolling-time boundaries
+    # remain complete when the shared cache begins on a different minute.
+    assert all(call == ("BTCUSDT", "1m", 240, True) for call in service_calls)
     assert first["symbols"][0]["status"] == "VALID"
     assert second["symbols"][0]["status"] == "VALID"
     assert second["symbols"][0]["bars"] == first["symbols"][0]["bars"]
@@ -182,7 +184,9 @@ def test_scanner_cold_loads_snapshot_and_forward_window_in_one_page(monkeypatch)
     class CandleService:
         async def recent(self, _symbol, _interval, limit, *, closed_only=False):
             calls.append((limit, closed_only))
-            bars = [{"time": window_start + index * 60, "open": 100, "high": 101, "low": 99, "close": 100, "closed": True} for index in range(limit)]
+            # `recent` returns a fixed number of latest candles, so the
+            # requested 120-candle cushion begins before the analysis window.
+            bars = [{"time": window_start - 120 * 60 + index * 60, "open": 100, "high": 101, "low": 99, "close": 100, "closed": True} for index in range(limit)]
             return type("History", (), {"bars": bars, "stale": False, "error": None, "cache_hit": False})()
 
     monkeypatch.setattr(main.time, "time", lambda: now_seconds)
@@ -191,7 +195,7 @@ def test_scanner_cold_loads_snapshot_and_forward_window_in_one_page(monkeypatch)
     monkeypatch.setattr(main, "analyze_walk_forward", _fake_walk_forward)
 
     payload = asyncio.run(main.binance_scanner_analysis(symbols="BTCUSDT", limit=480, movement_averages="", identity=None))
-    assert calls == [(SCANNER_ANALYSIS_MAX_BARS, True)]
+    assert calls == [(SCANNER_ANALYSIS_MAX_BARS + 120, True)]
     assert payload["symbols"][0]["bars"] == SCANNER_ANALYSIS_MAX_BARS
     assert payload["symbols"][0]["snapshot_final_result_usdt"] == 3.5
     assert payload["symbols"][0]["forward_final_result_usdt"] == 1.25
@@ -220,7 +224,7 @@ def test_scanner_window_is_selectable_and_cache_backfills_when_hours_increase(mo
         return short, wide
 
     short, wide = asyncio.run(scenario())
-    assert calls == [120, 240]
+    assert calls == [240, 360]
     assert short["snapshot_hours"] == short["evaluation_hours"] == 1
     assert short["window_seconds"] == 2 * 60 * 60
     assert wide["snapshot_hours"] == wide["evaluation_hours"] == 2

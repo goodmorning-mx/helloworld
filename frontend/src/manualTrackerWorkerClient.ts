@@ -12,6 +12,7 @@ type AnalyzeRequest = {
   trackerPeriod: number;
   stopPercent: number;
   leverage: number;
+  deferWinningCloseToFiveMinuteBoundary?: boolean;
   frozenFit?: { targetPercent: number; pnl: number; curve?: ManualTpEquityPoint[] };
 };
 
@@ -26,6 +27,7 @@ type SimulateRequest = {
   secondaryReturnsEnabled?: boolean;
   secondaryTrackerPeriod?: number;
   sslPeriod?: number;
+  deferWinningCloseToFiveMinuteBoundary?: boolean;
 };
 
 type AtrTpFactorCurveRequest = {
@@ -39,6 +41,7 @@ type AtrTpFactorCurveRequest = {
   secondaryReturnsEnabled?: boolean;
   secondaryTrackerPeriod?: number;
   sslPeriod?: number;
+  deferWinningCloseToFiveMinuteBoundary?: boolean;
 };
 
 export type ManualTrackerWorkerRequest = AnalyzeRequest | SimulateRequest | AtrTpFactorCurveRequest;
