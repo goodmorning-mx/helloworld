@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { calculateTrackerLevels, calculateTrackerSignal } from '../src/indicators.ts';
-import { calculateAtrPercentSeries, calculateManualAtrTpFactorCurve, calculateSecondaryReturnEvents, MANUAL_ATR_TP_FACTOR_STEP, MANUAL_ATR_TP_MAX_FACTOR, MANUAL_TRACKER_TP_STEP_PERCENT, optimizeManualTrackerTarget, runTrackerVisualSimulation } from '../src/manualTrackerEngine.ts';
+import { calculateAtrPercentSeries, calculateManualAtrTpFactorCurve, calculateManualTrackerNBalanceCurve, calculateSecondaryReturnEvents, MANUAL_ATR_TP_FACTOR_STEP, MANUAL_ATR_TP_MAX_FACTOR, MANUAL_N_BALANCE_CURVE_FIXED_TP_PERCENT, MANUAL_TRACKER_TP_STEP_PERCENT, optimizeManualTrackerTarget, runTrackerVisualSimulation } from '../src/manualTrackerEngine.ts';
 
 const makeBars = (count: number) => Array.from({ length: count }, (_, index) => {
   const close = 100 + Math.sin(index / 3.8) * 2.8 + Math.sin(index / 11) * 3.4 + index * 0.018;
@@ -13,6 +13,16 @@ const makeBars = (count: number) => Array.from({ length: count }, (_, index) => 
     low: Math.min(open, close) - 0.36,
     close,
   };
+});
+
+test('fixed-TP N study returns all lookbacks from zero through one hundred', async () => {
+  const points = await calculateManualTrackerNBalanceCurve(makeBars(120), 0.2, 8);
+  assert.equal(MANUAL_N_BALANCE_CURVE_FIXED_TP_PERCENT, 0.05);
+  assert.equal(points.length, 101);
+  assert.deepEqual(points[0], { period: 0, maxBalance: 100, finalBalance: 100, operations: 0, wins: 0, losses: 0 });
+  assert.equal(points[1].period, 1);
+  assert.equal(points[100].period, 100);
+  assert.ok(points.every(point => point.maxBalance >= 100));
 });
 
 test('precomputed Tracker signals preserve the exact limited-operation results', () => {

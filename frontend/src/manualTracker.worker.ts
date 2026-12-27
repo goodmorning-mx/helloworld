@@ -1,6 +1,7 @@
 import {
   analyzeManualTrackerForwardAtCut,
   calculateManualAtrTpFactorCurve,
+  calculateManualTrackerNBalanceCurve,
   calculateSecondaryReturnEvents,
   findBestTrackerLossLimit,
   MANUAL_TRACKER_INITIAL_BALANCE_USDT,
@@ -47,6 +48,18 @@ scope.onmessage = async (event: MessageEvent<ManualTrackerWorkerRequest>) => {
         request.stopPercent,
         request.leverage,
         secondaryReturnEvents,
+        undefined,
+        request.deferWinningCloseToFiveMinuteBoundary,
+      );
+      scope.postMessage({ id: request.id, ok: true, result: { points, elapsedMs: performance.now() - startedAt } } satisfies ManualTrackerWorkerResponse);
+      return;
+    }
+
+    if (request.type === 'n-balance-curve') {
+      const points = await calculateManualTrackerNBalanceCurve(
+        request.bars,
+        request.stopPercent,
+        request.leverage,
         undefined,
         request.deferWinningCloseToFiveMinuteBoundary,
       );
