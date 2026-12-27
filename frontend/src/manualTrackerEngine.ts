@@ -57,6 +57,8 @@ export type ManualTrackerCutResult = {
   status: 'READY' | 'NOT_ENOUGH_HISTORY' | 'NO_CALIBRATION_OPERATIONS' | 'NO_FORWARD_OPERATIONS' | 'SCAN_ERROR';
 };
 export type ManualTpEquityPoint = { targetPercent: number; equity: number; maxBalance: number; minBalance: number; pnl: number; operations: number; wins: number; losses: number };
+export const MANUAL_N_BALANCE_CURVE_FIXED_TP_PERCENT = 0.05;
+export type ManualNBalancePoint = { period: number; maxBalance: number; finalBalance: number; operations: number; wins: number; losses: number };
 export type ManualAtrTpFactorPoint = {
   factor: number;
   equity: number;
@@ -577,6 +579,53 @@ export async function calculateManualTrackerTpEquityCurve(
       losses: operations.filter(operation => operation.status === 'CLOSED - FAILED').length,
     });
     if (step % 10 === 0) await new Promise<void>(resolve => setTimeout(resolve, 0));
+  }
+  return points;
+}
+
+/** Compare Tracker lookback periods with one fixed, near-zero TP. N=0 is the
+ * no-trade baseline; N=1..100 use the normal Tracker rules and independently
+ * recalibrate the existing limited-loss threshold for that N. */
+export async function calculateManualTrackerNBalanceCurve(
+  bars: Array<{ time: number; open: number; high: number; low: number; close: number }>,
+  stopPercent: number,
+  leverage: number,
+  isCancelled: () => boolean = () => false,
+  deferWinningCloseToFiveMinuteBoundary = false,
+): Promise<ManualNBalancePoint[]> {
+  const points: ManualNBalancePoint[] = [{
+    period: 0,
+    maxBalance: MANUAL_TRACKER_INITIAL_BALANCE_USDT,
+    finalBalance: MANUAL_TRACKER_INITIAL_BALANCE_USDT,
+    operations: 0,
+    wins: 0,
+    losses: 0,
+  }];
+
+  for (let period = 1; period <= 100; period += 1) {
+    if (isCancelled()) return points;
+    const levels = calculateTrackerLevels(bars, period);
+    const signals = bars.map((bar, index) => calculateTrackerSignal(bar.close, levels[index] ?? null));
+    const rawOperations = runTrackerVisualSimulation(
+      bars, period, stopPercent, MANUAL_N_BALANCE_CURVE_FIXED_TP_PERCENT,
+      MANUAL_TRACKER_INITIAL_BALANCE_USDT, 100, leverage, true, null, levels, true,
+      undefined, undefined, signals, undefined, undefined, deferWinningCloseToFiveMinuteBoundary,
+    ).filter(operation => operation.closed);
+    const lossLimit = findBestTrackerLossLimit(rawOperations, stopPercent).limit;
+    const operations = runTrackerVisualSimulation(
+      bars, period, stopPercent, MANUAL_N_BALANCE_CURVE_FIXED_TP_PERCENT,
+      MANUAL_TRACKER_INITIAL_BALANCE_USDT, 100, leverage, true, null, levels, true,
+      Math.max(1, period), lossLimit, signals, undefined, undefined, deferWinningCloseToFiveMinuteBoundary,
+    ).filter(operation => operation.closed);
+    points.push({
+      period,
+      maxBalance: Math.max(MANUAL_TRACKER_INITIAL_BALANCE_USDT, ...operations.map(operation => operation.balanceAfter ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT)),
+      finalBalance: operations[operations.length - 1]?.balanceAfter ?? MANUAL_TRACKER_INITIAL_BALANCE_USDT,
+      operations: operations.length,
+      wins: operations.filter(operation => operation.status === 'CLOSED - WIN').length,
+      losses: operations.filter(operation => operation.status === 'CLOSED - FAILED').length,
+    });
+    if (period % 5 === 0) await new Promise<void>(resolve => setTimeout(resolve, 0));
   }
   return points;
 }
